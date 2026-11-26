@@ -1,0 +1,13 @@
+# IDs das planilhas: ficam só neste computador (e nos Secrets do GitHub)
+config.local.json
+
+# gerados pelo build.py e pelo scripts/publicar.js (têm os números dentro)
+index.html
+artifact/
+_site/
+
+# material local: guia para o dono do dashboard original e anotações deste computador
+para-o-dashboard-original/
+LEIA-ME.txt
+
+.DS_Store
