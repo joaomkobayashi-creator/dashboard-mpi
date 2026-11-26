@@ -1,0 +1,71 @@
+# Lê as planilhas, recalcula o dashboard e publica no GitHub Pages.
+# Roda sozinho a cada 30 minutos, a cada mudança no código e quando alguém clica em "Run workflow".
+name: Publicar dashboard
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '12,42 * * * *'   # a cada 30 minutos (o GitHub pode atrasar alguns minutos)
+  workflow_dispatch:
+    inputs:
+      forcar:
+        description: 'Publicar mesmo que os números antigos tenham mudado mais de 3%'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # só para o commit vazio que mantém o agendamento ligado
+  pages: write
+  id-token: write
+
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Ler as planilhas e montar o site
+        env:
+          PLANILHA_TRAFEGO: ${{ secrets.PLANILHA_TRAFEGO }}
+          PLANILHA_VENDAS: ${{ secrets.PLANILHA_VENDAS }}
+          SITE_URL: ${{ steps.pages.outputs.base_url }}
+          # mudança de código (push) e "forcar" pulam a trava que compara com os números publicados
+          FORCAR: ${{ github.event_name == 'push' || inputs.forcar == true }}
+          TZ: America/Sao_Paulo
+        run: node scripts/publicar.js _site
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - id: deploy
+        uses: actions/deploy-pages@v5
+
+      # Em repositório público o GitHub desliga o agendamento depois de 60 dias sem commits.
+      # Um commit vazio a cada ~45 dias mantém a atualização automática funcionando.
+      - name: Manter o agendamento ligado
+        if: github.event_name == 'schedule'
+        run: |
+          ultimo=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - ultimo )) -gt $(( 45 * 86400 )) ]; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit --allow-empty -m 'Mantém a atualização automática ligada'
+            git push
+          fi
