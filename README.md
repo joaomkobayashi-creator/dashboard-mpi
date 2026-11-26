@@ -1,0 +1,48 @@
+# MPI · Dashboard de Vendas
+
+**Endereço:** https://joaomkobayashi-creator.github.io/dashboard-mpi/
+
+Dashboard de performance do funil MPI (Meta e Google), com as abas Visão Geral, Consolidado, Meta Ads,
+Google / YouTube, Otimização V2, Criativos, Otimização Micro, Ciclo do Mês e Histórico.
+
+## Como os números se atualizam
+
+- A cada 30 minutos o próprio GitHub (aba **Actions**, rotina **Publicar dashboard**) lê as duas planilhas,
+  a de tráfego e a de vendas. Depois recalcula tudo e publica a versão nova. Nenhum computador precisa estar ligado.
+- Da planilha de vendas só são lidas as colunas sem dados pessoais: produto, data, valores e UTMs.
+  Nome, e-mail e telefone dos compradores nunca são lidos nem publicados.
+- Quem está com o dashboard aberto recebe os números novos sozinho, porque a página confere a cada 10 minutos.
+  Também pode clicar em **Atualizar**.
+
+## Atualizar agora
+
+**Actions** → **Publicar dashboard** → **Run workflow** → **Run workflow**. Em 1 ou 2 minutos o site mostra os números novos.
+
+## Se a atualização falhar
+
+O GitHub manda um e-mail ("Run failed"). As causas mais comuns são estas:
+
+- **Trava de segurança.** Numa leitura, os números antigos (até 7 dias antes do último dia) mudaram mais de 3%.
+  O site continua com a versão anterior e a rodada seguinte tenta de novo. Se a mudança for esperada, por exemplo
+  vendas antigas apagadas da planilha, rode o workflow com a opção **forcar** marcada.
+- **Planilha fechada.** A leitura precisa que as duas planilhas continuem como "qualquer pessoa com o link pode ver".
+- **Planilha trocada.** Os IDs das planilhas ficam em **Settings** → **Secrets and variables** → **Actions**,
+  nos segredos `PLANILHA_TRAFEGO` e `PLANILHA_VENDAS`. Se a planilha mudar, troque o segredo.
+
+## Quem vê
+
+Qualquer pessoa com o link vê o dashboard, porque ele não tem senha. A página pede aos buscadores para não
+aparecer no Google. Os IDs das planilhas não aparecem no site nem neste repositório.
+
+## Arquivos
+
+| Arquivo | O que é |
+|---|---|
+| `src/pipeline.js` | Regras de cálculo: atribuição por UTM, imposto Meta, order bumps, upsell e downsell, lista `MESMO_ANUNCIO` |
+| `src/app.js`, `src/styles.css` | Telas do dashboard |
+| `src/main-web.js` | Inicialização da versão web (lê `data/snapshot.json`) |
+| `src/main.js` | Inicialização das versões do computador e do claude.ai (o botão lê as planilhas na hora) |
+| `src/google-historico.json` | Histórico fixo do Google Ads (até 30/09/2026) |
+| `scripts/publicar.js` | Monta a versão web. É o que o GitHub roda |
+| `build.py` | Monta a versão do computador (`index.html`) e a do claude.ai (`artifact/`). Precisa do `config.local.json` com os IDs |
+| `.github/workflows/publicar.yml` | Rotina do GitHub: agenda, leitura, publicação |
