@@ -1,0 +1,1348 @@
+/* =====================================================================
+   MPI · Dashboard de Vendas — interface
+   Lê o modelo gerado por MPIPipeline e desenha as 8 abas (SVG próprio, sem bibliotecas).
+===================================================================== */
+(function (root) {
+  'use strict';
+
+  /* ------------------------------------------------------------------
+     Formatação
+  ------------------------------------------------------------------ */
+  const NF0 = new Intl.NumberFormat('pt-BR');
+  const NF1 = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const NF2 = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const int = v => NF0.format(Math.round(v || 0));
+  const one = v => NF1.format(v || 0);
+  const brl = v => 'R$ ' + NF2.format(v || 0);
+  const brl0 = v => 'R$ ' + NF0.format(Math.round(v || 0));
+  const brlx = v => { v = +v || 0; return v > 0 && v < 10 ? brl(v) : brl0(v); };   // gasto pequeno com centavos
+  const pct = v => NF1.format(v || 0) + '%';
+  const rf = v => NF2.format(v || 0);
+  const dv = (a, b) => (b > 0 ? a / b : 0);
+  const clamp01 = x => Math.max(0, Math.min(1, x));
+  const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const isISO = x => /^\d{4}-\d{2}-\d{2}$/.test(x);
+  const ddmm = iso => (isISO(iso) ? iso.slice(8, 10) + '/' + iso.slice(5, 7) : iso);
+  const $ = id => document.getElementById(id);
+  const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+  const COL = { grn: '#23c286', grn2: '#5fe3b0', gold: '#e8b64a', gold2: '#f6d582', meta: '#5b9dff', goog: '#f4a93b', bad: '#f2637e', violet: '#a78bfa', warn: '#f0a93b' };
+
+  /* ------------------------------------------------------------------
+     Datas
+  ------------------------------------------------------------------ */
+  const pad2 = n => (n < 10 ? '0' : '') + n;
+  const utc = iso => { const p = iso.split('-'); return Date.UTC(+p[0], +p[1] - 1, +p[2]); };
+  const addDays = (iso, n) => new Date(utc(iso) + n * 86400000).toISOString().slice(0, 10);
+  const daysBetween = (a, b) => Math.round((utc(b) - utc(a)) / 86400000);
+  const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); };
+  const weekday = iso => new Date(utc(iso)).getUTCDay();
+  const inR = (d, r) => d >= r[0] && d <= r[1];
+  const monthLabel = iso => MONTHS[+iso.slice(5, 7) - 1] + ' ' + iso.slice(0, 4);
+  const monthShort = mo => MONTHS[+mo.slice(5, 7) - 1].slice(0, 3) + '/' + mo.slice(2, 4);
+  const daysInMonth = iso => new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7), 0)).getUTCDate();
+
+  /* ------------------------------------------------------------------
+     Estado
+  ------------------------------------------------------------------ */
+  const ST = {
+    model: null, META: null, GOOG: null, OB: [], minDate: '', maxDate: '',
+    period: 'tudo', custom: null, tab: 'geral',
+    tree: { meta: { sort: { k: 'rev', rev: false }, exp: {}, init: false }, google: { sort: { k: 'rev', rev: false }, exp: {}, init: false } },
+    micro: { sel: { c: null, s: null, a: null }, exp: {} },
+    v2: { sel: { c: null, s: null, a: null }, ch: 'geral', lm: 'roas', sort: { 0: { k: 'spend', rev: false }, 1: { k: 'spend', rev: false }, 2: { k: 'spend', rev: false } } },
+    histWeeks: 8,
+    cri: { ch: 'geral', sort: { k: 'spend', rev: false }, hsort: { k: 'hook', rev: false }, minImp: 1000 }
+  };
+  const SEM = 'SEM_RASTREIO';
+  const pretty = x => (x === SEM ? '— sem rastreio —' : x);
+  const PRESETS = [['hoje', 'Hoje'], ['ontem', 'Ontem'], ['mes', 'Este mês'], ['7d', '7 dias'], ['30d', '30 dias'], ['90d', '90 dias'], ['tudo', 'Tudo']];
+  const TABS = [
+    ['geral', 'Visão Geral', ''], ['consolidado', 'Consolidado', '📊'], ['meta', 'Meta Ads', 'dot:' + COL.meta], ['google', 'Google / YouTube', 'dot:' + COL.goog],
+    ['v2', 'Otimização V2', '⚡'], ['criativos', 'Criativos', '🎬'], ['micro', 'Otimização Micro', '🔬'], ['ciclo', 'Ciclo do Mês', '📉'], ['historico', 'Histórico', '📅']
+  ];
+  const METS = ['spend', 'spendRaw', 'impr', 'clicks', 'lpv', 'checkout', 'sales', 'rev', 'gross'];
+  const INVEST_GOAL = 250000;
+  const OB_LABEL = { combo3: 'Combo 3 em 1', exterior: 'Investimentos no Exterior', cripto: 'Criptomoedas', planilhas: 'Planilhas complementares MPI', lastro: 'Lastro · upsell', lastro_ds: 'Lastro · downsell (50%)' };
+  const OB_KEYS = ['combo3', 'exterior', 'cripto', 'planilhas', 'lastro', 'lastro_ds'];
+  const isUp = k => k === 'lastro' || k === 'lastro_ds';
+  const isDs = k => k === 'lastro_ds';
+  const BUMPS = OB_KEYS.filter(k => !isUp(k)), UPS = OB_KEYS.filter(isUp);
+
+  function prepSource(src, channel) {
+    src = src || {};
+    const names = src.names || [];
+    return {
+      dateMin: src.dateMin || '', dateMax: src.dateMax || '', totals: src.totals || {},
+      daily: (src.daily || []).slice(),
+      // hook rate: imv só conta nas linhas com reprodução de 3 s; anúncio sem vídeo (K = 0) não puxa a média para baixo
+      grain: (src.grain || []).map(g => ({
+        date: g.d, campaign: names[g.c] || '', adset: names[g.s] || '', ad: names[g.a] || '',
+        spend: +g.sp || 0, spendRaw: +g.spr || 0, impr: +g.im || 0, clicks: +g.ck || 0, lpv: +g.lp || 0,
+        checkout: +g.chk || 0, sales: +g.vn || 0, rev: +g.rv || 0, gross: +g.gr || 0, vv: +g.vv || 0, imv: +g.vv > 0 ? +g.imv || 0 : 0, channel
+      }))
+    };
+  }
+  function setModel(model) {
+    ST.model = model;
+    ST.META = prepSource(model.meta, 'meta');
+    ST.GOOG = prepSource(model.google, 'google');
+    ST.OB = ((model.ob && model.ob.daily) || []).slice();
+    const ds = [];
+    [ST.META, ST.GOOG].forEach(S => S.daily.forEach(d => { if (isISO(d.date)) ds.push(d.date); }));
+    ds.sort();
+    ST.minDate = ds[0] || ''; ST.maxDate = ds[ds.length - 1] || '';
+    if (ST.custom) ST.custom = [ST.custom[0] < ST.minDate ? ST.minDate : ST.custom[0], ST.custom[1] > ST.maxDate ? ST.maxDate : ST.custom[1]];
+  }
+
+  /* ------------------------------------------------------------------
+     Período
+  ------------------------------------------------------------------ */
+  function endRef() { const t = todayISO(); return ST.maxDate && ST.maxDate > t ? ST.maxDate : t; }
+  function rangeOf(k) {
+    if (k === 'custom' && ST.custom) return ST.custom;
+    if (k === 'tudo') return [ST.minDate, ST.maxDate];
+    const e = endRef();
+    if (k === 'hoje') return [e, e];
+    if (k === 'ontem') { const y = addDays(e, -1); return [y, y]; }
+    if (k === 'mes') return [e.slice(0, 7) + '-01', e];
+    if (k === '7d') return [addDays(e, -6), e];
+    if (k === '30d') return [addDays(e, -29), e];
+    if (k === '90d') return [addDays(e, -89), e];
+    return [ST.minDate, ST.maxDate];
+  }
+  const curRange = () => rangeOf(ST.period);
+  function prevOf(r) { if (!isISO(r[0]) || !isISO(r[1])) return r; const len = daysBetween(r[0], r[1]) + 1, e = addDays(r[0], -1); return [addDays(e, -(len - 1)), e]; }
+
+  /* ------------------------------------------------------------------
+     Agregações
+  ------------------------------------------------------------------ */
+  function sumDaily(S, r) { const o = {}; METS.forEach(k => { o[k] = 0; }); S.daily.forEach(d => { if (inR(d.date, r)) METS.forEach(k => { o[k] += d[k] || 0; }); }); return o; }
+  const daysIn = (S, r) => S.daily.filter(d => isISO(d.date) && inR(d.date, r)).sort((a, b) => a.date.localeCompare(b.date));
+  function median(xs) { const a = xs.filter(x => x != null && isFinite(x)).sort((x, y) => x - y); if (!a.length) return 0; const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; }
+  function cacCls(v, med) { if (v == null || !isFinite(v) || v <= 0 || med <= 0) return 'c-n'; const q = v / med; return q <= 0.85 ? 'c-g' : (q <= 1.3 ? 'c-a' : 'c-r'); }
+  function roasCls(v) { if (v == null || !isFinite(v) || v <= 0) return 'r-n'; return v >= 1 ? 'r-g' : (v >= 0.8 ? 'r-a' : 'r-r'); }
+  const pillR = v => '<span class="pill ' + roasCls(v) + '">' + rf(v) + '</span>';
+  const pillC = (v, med) => '<span class="pill ' + cacCls(v, med) + '">' + brl0(v) + '</span>';
+  function trend(cur, prev, higherBetter) {
+    if (prev == null || !isFinite(prev) || prev === 0 || !isFinite(cur)) return '';
+    const ch = (cur - prev) / Math.abs(prev) * 100;
+    if (Math.abs(ch) < 0.1) return '';
+    const up = ch > 0, good = higherBetter ? up : !up;
+    return '<span class="trend ' + (good ? 'up' : 'down') + '">' + (up ? '▲' : '▼') + ' ' + one(Math.abs(ch)) + '%</span>';
+  }
+  function combineDaily(r) {
+    const m = {};
+    [ST.META, ST.GOOG].forEach(S => S.daily.forEach(d => {
+      if (!isISO(d.date) || !inR(d.date, r)) return;
+      const o = m[d.date] || (m[d.date] = { date: d.date, spend: 0, spendRaw: 0, sales: 0, rev: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, spendLp: 0 });
+      ['spend', 'spendRaw', 'sales', 'rev', 'impr', 'clicks', 'lpv', 'checkout'].forEach(k => { o[k] += d[k] || 0; });
+      if (S === ST.META) o.spendLp += d.spend || 0;   // gasto de quem mede LPV e checkout (só a Meta), base do Custo/LP e Custo/CHK
+    }));
+    return Object.keys(m).sort().map(k => m[k]);
+  }
+  // order bump + upsell + downsell no período; src: 'm' | 'g' | null (ambos)
+  function obAgg(r, src) {
+    const o = { sales: 0, rev: 0, by: {}, byDay: {}, byCat: {}, obS: 0, obR: 0, upS: 0, upR: 0, dsS: 0, dsR: 0 };
+    ST.OB.forEach(x => {
+      if (!isISO(x.d) || !inR(x.d, r) || (src && x.src !== src)) return;
+      o.sales += x.s; o.rev += x.r;
+      const b = o.by[x.k] || (o.by[x.k] = { s: 0, r: 0 }); b.s += x.s; b.r += x.r;
+      const bd = o.byDay[x.d] || (o.byDay[x.d] = { s: 0, r: 0 }); bd.s += x.s; bd.r += x.r;
+      const c = o.byCat[x.d] || (o.byCat[x.d] = { obS: 0, obR: 0, upS: 0, upR: 0, dsS: 0, dsR: 0 });
+      if (isUp(x.k)) { o.upS += x.s; o.upR += x.r; c.upS += x.s; c.upR += x.r; } else { o.obS += x.s; o.obR += x.r; c.obS += x.s; c.obR += x.r; }
+      if (isDs(x.k)) { o.dsS += x.s; o.dsR += x.r; c.dsS += x.s; c.dsR += x.r; }
+    });
+    return o;
+  }
+  const obDayRev = ob => { const m = {}; Object.keys(ob.byDay).forEach(d => { m[d] = ob.byDay[d].r || 0; }); return m; };
+  // OB/upsell não têm criativo: estima R$ por venda MPI (alocação proporcional às vendas)
+  function obPerSale(r, src, cat) {
+    const ob = obAgg(r, src);
+    const sales = src === 'm' ? sumDaily(ST.META, r).sales : src === 'g' ? sumDaily(ST.GOOG, r).sales : sumDaily(ST.META, r).sales + sumDaily(ST.GOOG, r).sales;
+    const v = cat === 'ob' ? ob.obR : cat === 'up' ? ob.upR : ob.rev;
+    return sales > 0 ? v / sales : 0;
+  }
+  function firstDate(pred) { let f = null; ST.OB.forEach(x => { if (pred(x.k) && isISO(x.d) && (!f || x.d < f)) f = x.d; }); return f; }
+  const upStart = () => firstDate(isUp);
+  const dsStart = () => firstDate(isDs);
+  const scopeSources = scope => (scope === 'm' ? [ST.META] : scope === 'g' ? [ST.GOOG] : [ST.META, ST.GOOG]);
+  // vendas MPI que já podiam ver o upsell (desde o 1º dia da oferta)
+  function upBaseOf(scope, r) {
+    const f = upStart(); if (!f || !r) return null;
+    const a = r[0] && r[0] > f ? r[0] : f, b = r[1]; if (b && a > b) return 0;
+    return scopeSources(scope).reduce((t, S) => t + sumDaily(S, [a, b]).sales, 0);
+  }
+  // quem recusou o upsell desde que o downsell existe = vendas MPI − upsell
+  function refusedOf(scope, r) {
+    const f = dsStart(); if (!f || !r) return null;
+    const a = r[0] && r[0] > f ? r[0] : f, b = r[1]; if (b && a > b) return 0;
+    const mpi = scopeSources(scope).reduce((t, S) => t + sumDaily(S, [a, b]).sales, 0);
+    let up = 0; ST.OB.forEach(x => { if (x.k === 'lastro' && isISO(x.d) && x.d >= a && x.d <= b && (!scope || x.src === scope)) up += x.s; });
+    return Math.max(0, mpi - up);
+  }
+
+  /* ------------------------------------------------------------------
+     Tooltip e utilidades de gráfico
+  ------------------------------------------------------------------ */
+  let TIP = null;
+  function tip(html, x, y) {
+    if (!TIP) { TIP = document.createElement('div'); TIP.className = 'tip'; TIP.hidden = true; document.body.appendChild(TIP); }
+    TIP.innerHTML = html; TIP.hidden = false;
+    const w = TIP.offsetWidth, h = TIP.offsetHeight;
+    let nx = x + 14, ny = y + 14;
+    if (nx + w > innerWidth - 8) nx = x - w - 14;
+    if (ny + h > innerHeight - 8) ny = y - h - 14;
+    TIP.style.left = Math.max(6, nx) + 'px'; TIP.style.top = Math.max(6, ny) + 'px';
+  }
+  const untip = () => { if (TIP) TIP.hidden = true; };
+  const tr = (label, color, value) => '<div class="r"><span style="color:' + color + '">' + label + '</span><b>' + value + '</b></div>';
+  function xticks(n) { if (!n) return []; if (n === 1) return [0]; const step = Math.max(1, Math.round(n / 7)), t = []; for (let i = 0; i < n; i += step) t.push(i); if (t[t.length - 1] !== n - 1) t.push(n - 1); return t; }
+  const f1 = x => x.toFixed(1);
+  function gridLines(W, pl, pr, pt, ph, leftFmt, rightFmt) {
+    let s = '';
+    [0, 0.5, 1].forEach(f => {
+      const y = pt + ph * (1 - f);
+      s += '<line class="gl" x1="' + pl + '" y1="' + y + '" x2="' + (W - pr) + '" y2="' + y + '"/>';
+      if (leftFmt) s += '<text class="ax" x="' + (pl - 4) + '" y="' + (y + 3) + '" text-anchor="end">' + leftFmt(f) + '</text>';
+      if (rightFmt) s += '<text class="axr" x="' + (W - pr + 4) + '" y="' + (y + 3) + '" text-anchor="start">' + rightFmt(f) + '</text>';
+    });
+    return s;
+  }
+  function hitBands(n, pl, gw, pt, ph) { let s = ''; for (let i = 0; i < n; i++) s += '<rect class="hit" data-i="' + i + '" x="' + f1(pl + gw * i) + '" y="' + pt + '" width="' + f1(gw) + '" height="' + ph + '" fill="transparent" pointer-events="all"/>'; return s; }
+  function bindHits(host, items, fmt) {
+    if (!host) return;
+    host.querySelectorAll('.hit').forEach(r => {
+      r.addEventListener('mousemove', e => { const it = items[+r.getAttribute('data-i')]; if (it) tip(fmt(it), e.clientX, e.clientY); });
+      r.addEventListener('mouseleave', untip);
+    });
+  }
+  const pathOf = pts => 'M' + pts.map(p => f1(p[0]) + ' ' + f1(p[1])).join(' L');
+  const legendHTML = (items, extra) => '<div class="clegend">' + items.map(i => '<span><span class="' + (i.line ? 'ln' : 'dot') + '" style="background:' + i.c + '"></span>' + i.t + '</span>').join('') + (extra || '') + '</div>';
+
+  /* ------------------------------------------------------------------
+     Componentes: KPIs, funil, gráficos diários
+  ------------------------------------------------------------------ */
+  const SRC = {
+    meta: { key: 'meta', pfx: 'm', label: 'Meta Ads', taxed: true, hasCheckout: true, mid: 'Conjunto',
+      stages: [
+        { k: 'impr', l: 'Impressões', cost: 'CPM', cf: a => dv(a.spend, a.impr) * 1000, rate: 'CTR', rfn: a => dv(a.clicks, a.impr) },
+        { k: 'clicks', l: 'Cliques', cost: 'CPC', cf: a => dv(a.spend, a.clicks), rate: 'Connect', rfn: a => dv(a.lpv, a.clicks) },
+        { k: 'lpv', l: 'View LP', cost: 'Custo/LPV', cf: a => dv(a.spend, a.lpv), rate: 'Checkout', rfn: a => dv(a.checkout, a.lpv) },
+        { k: 'checkout', l: 'Checkouts', cost: 'Custo/Chk', cf: a => dv(a.spend, a.checkout), rate: 'Compra', rfn: a => dv(a.sales, a.checkout) },
+        { k: 'sales', l: 'Vendas', cost: 'CAC', cf: a => dv(a.spend, a.sales) }] },
+    google: { key: 'google', pfx: 'g', label: 'Google / YouTube', taxed: false, hasCheckout: false, mid: 'Grupo',
+      stages: [
+        { k: 'impr', l: 'Impressões', cost: 'CPM', cf: a => dv(a.spend, a.impr) * 1000, rate: 'CTR', rfn: a => dv(a.clicks, a.impr) },
+        { k: 'clicks', l: 'Cliques', cost: 'CPC', cf: a => dv(a.spend, a.clicks), rate: 'Conversão', rfn: a => dv(a.sales, a.clicks) },
+        { k: 'sales', l: 'Vendas', cost: 'CAC', cf: a => dv(a.spend, a.sales) }] }
+  };
+  const srcData = cfg => (cfg.key === 'meta' ? ST.META : ST.GOOG);
+  const subRow = (k, x, t) => '<div class="sr"><span class="k">' + k + '</span><span class="x">' + x + (t || '') + '</span></div>';
+  const kcard = (cls, label, val, subs) => '<div class="kc' + (cls ? ' ' + cls : '') + '"><div class="main"><div class="l">' + label + '</div><div class="v">' + val + '</div></div><div class="subs">' + subs + '</div></div>';
+
+  function goalData() {
+    if (!ST.maxDate) return null;
+    const md = ST.maxDate, mStart = md.slice(0, 7) + '-01', mDays = daysInMonth(md), dayN = +md.slice(8, 10);
+    let inv = 0; [ST.META, ST.GOOG].forEach(S => S.daily.forEach(d => { if (isISO(d.date) && inR(d.date, [mStart, md])) inv += d.spendRaw || 0; }));
+    const goal = INVEST_GOAL, falta = Math.max(0, goal - inv), p = dv(inv, goal), dr = mDays - dayN;
+    const pace = dayN > 0 ? inv / dayN : 0, target = goal * (dayN / mDays);
+    return { mDays, dayN, inv, goal, falta, pct: p, dr, perDay: dr > 0 ? falta / dr : falta, pace, proj: pace * mDays, target, ahead: inv - target, done: inv >= goal, onTrack: inv >= target };
+  }
+  function goalStrip() {
+    const g = goalData(); if (!g) return '';
+    const good = g.done || g.onTrack, col = good ? COL.grn : COL.warn;
+    return '<div class="hgoal"><div class="t"><span>🎯 Meta do mês <b>' + brl0(g.goal) + '</b> <small>Meta+Google</small></span>' +
+      '<span class="' + (good ? 'pos' : 'neg') + '">' + (g.done ? '✓ batida' : brl0(g.perDay) + '/dia · ' + g.dr + 'd') + '</span></div>' +
+      '<div class="bar"><span style="width:' + (clamp01(g.pct) * 100).toFixed(1) + '%;background:' + col + '"></span></div>' +
+      '<div class="s">Investido <b>' + brl0(g.inv) + '</b> · ' + NF0.format(g.pct * 100) + '% · falta ' + brl0(g.falta) + '</div></div>';
+  }
+  function kpiColumn(cfg, a, p, ob) {
+    const roas = dv(a.rev, a.spend), cac = dv(a.spend, a.sales), ticket = dv(a.rev, a.sales);
+    const fatTot = a.rev + ob.rev, roasAll = dv(fatTot, a.spend);
+    const taxa = cfg.hasCheckout ? dv(a.sales, a.checkout) : dv(a.sales, a.clicks);
+    const ptaxa = cfg.hasCheckout ? dv(p.sales, p.checkout) : dv(p.sales, p.clicks);
+    const lucro = fatTot - a.spend;
+    let h = '<div class="hero"><div class="l">Investimento' + (cfg.taxed ? ' com imposto' : '') + '</div><div class="v">' + brl(a.spend) + '</div>' +
+      '<div class="f"><span>Gerenciador <b>' + brl0(a.spendRaw) + '</b></span><span>' + (cfg.taxed ? 'imposto <b>+13,85%</b>' : 'sem imposto') + '</span></div>' + goalStrip() + '</div>';
+    h += kcard('hl', 'Faturamento', brl0(a.rev),
+      subRow('Lucro c/ OB+Up', '<span class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</span>') +
+      subRow('Ticket médio', a.sales ? brl(ticket) : '—', trend(ticket, dv(p.rev, p.sales), true)));
+    h += kcard('gold', 'Faturamento Total', brl0(fatTot),
+      subRow('Só MPI', brl0(a.rev)) +
+      subRow('Order bump', '<b style="color:var(--gold2)">' + brl0(ob.obR) + '</b>') +
+      subRow('Upsell', '<b style="color:var(--gold2)">' + brl0(ob.upR) + '</b>') +
+      subRow('ROAS c/ OB', '<b>' + rf(dv(a.rev + ob.obR, a.spend)) + '</b>') +
+      subRow('ROAS c/ OB + Up', '<b>' + rf(roasAll) + '</b>'));
+    h += kcard('hl', 'Vendas', int(a.sales),
+      subRow('CAC', a.sales ? brl(cac) : '—', trend(cac, dv(p.spend, p.sales), false)) +
+      subRow(cfg.hasCheckout ? 'Checkout → venda' : 'Clique → venda', pct(taxa * 100), trend(taxa, ptaxa, true)));
+    const bw = clamp01(roas / 1.5) * 100, bc = roas >= 1 ? COL.grn : roas >= 0.8 ? COL.gold : COL.bad;
+    h += kcard('gold', 'ROAS' + (cfg.taxed ? ' c/ imposto' : ''), rf(roas),
+      subRow('Retorno por R$ 1', 'R$ ' + rf(roas), trend(roas, dv(p.rev, p.spend), true)) +
+      subRow('até o break-even (1,00)', roas >= 1 ? '✓ lucro' : pct(roas * 100) + ' do ponto de equilíbrio') +
+      '<div class="mbar"><span style="width:' + bw.toFixed(0) + '%;background:' + bc + '"></span></div>');
+    return h;
+  }
+  function funnelHTML(cfg, a, p) {
+    const st = cfg.stages, five = st.length === 5;
+    const W = five ? [100, 85, 70, 54, 40] : [100, 66, 41];
+    const C = five ? ['#5fe3b0', '#3fd6a3', '#23c286', '#18ac78', '#e8b64a'] : ['#5fe3b0', '#23c286', '#e8b64a'];
+    let h = '<div class="fun">';
+    st.forEach((s, i) => {
+      const cost = s.cf(a), pc = s.cf(p);
+      let rate = '';
+      if (s.rate) { const rt = s.rfn(a), prt = s.rfn(p); rate = '<div class="x">' + pct(rt * 100) + '</div><div>' + s.rate + ' ' + trend(rt, prt, true) + '</div>'; }
+      h += '<div class="fst"><div class="fside r"><div class="x">' + brl(cost) + '</div><div>' + s.cost + ' ' + trend(cost, pc, false) + '</div></div>' +
+        '<div class="fbw"><div class="fb" style="width:' + W[i] + '%;background:linear-gradient(180deg,' + C[i] + ',rgba(0,0,0,.12))"><span class="n">' + int(a[s.k] || 0) + '</span><span class="t">' + s.l + '</span></div></div>' +
+        '<div class="fside">' + rate + '</div></div>';
+      if (i < st.length - 1) h += '<div class="farr">↓</div>';
+    });
+    return h + '</div>';
+  }
+  function chartSales(host, days) {
+    const W = 560, H = 200, pl = 32, pr = 34, pt = 12, pb = 22, pw = W - pl - pr, ph = H - pt - pb, base = pt + ph;
+    const maxV = Math.max(1, ...days.map(d => d.sales || 0)), maxR = Math.max(1, ...days.map(d => d.rev || 0));
+    const n = days.length || 1, gw = pw / n, bw = Math.max(2, Math.min(14, gw * 0.5));
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Vendas e faturamento por dia">' + gridLines(W, pl, pr, pt, ph, f => Math.round(maxV * f), null);
+    days.forEach((d, i) => { const xc = pl + gw * i + gw / 2, vh = ph * dv(d.sales, maxV); if (d.sales > 0) s += '<rect x="' + f1(xc - bw / 2) + '" y="' + f1(base - vh) + '" width="' + f1(bw) + '" height="' + f1(vh) + '" rx="1.5" fill="rgba(35,194,134,.55)"/>'; });
+    const pts = days.map((d, i) => [pl + gw * i + gw / 2, base - ph * dv(d.rev, maxR)]);
+    if (pts.length > 1) s += '<path d="' + pathOf(pts) + '" fill="none" stroke="' + COL.gold + '" stroke-width="2"/>';
+    xticks(days.length).forEach(i => { s += '<text class="ax" x="' + f1(pl + gw * i + gw / 2) + '" y="' + (H - 6) + '" text-anchor="middle">' + ddmm(days[i].date) + '</text>'; });
+    s += hitBands(days.length, pl, gw, pt, ph) + '</svg>';
+    host.innerHTML = '<div class="chart">' + s + '</div>' + legendHTML([{ c: 'rgba(35,194,134,.6)', t: 'Vendas' }, { c: COL.gold, t: 'Faturamento', line: 1 }]);
+    bindHits(host, days, d => '<div class="d">' + ddmm(d.date) + '</div>' + tr('Vendas', COL.grn2, int(d.sales)) + tr('Faturamento', COL.gold2, brl0(d.rev)) +
+      '<div class="s">CAC ' + (d.sales ? brl(dv(d.spend, d.sales)) : '—') + ' · ROAS ' + rf(dv(d.rev, d.spend)) + '</div>');
+  }
+  function chartSpendRoas(host, days) {
+    const W = 560, H = 200, pl = 34, pr = 30, pt = 12, pb = 22, pw = W - pl - pr, ph = H - pt - pb, base = pt + ph;
+    const maxS = Math.max(1, ...days.map(d => d.spend || 0)), ro = days.map(d => dv(d.rev, d.spend)), maxR = Math.max(1, ...ro);
+    const n = days.length || 1, gw = pw / n, bw = Math.max(2, Math.min(15, gw * 0.55));
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Investimento e ROAS por dia">' + gridLines(W, pl, pr, pt, ph, f => Math.round(maxS * f), f => one(maxR * f));
+    const yb = base - ph * clamp01(1 / maxR); s += '<line class="be" x1="' + pl + '" y1="' + f1(yb) + '" x2="' + (W - pr) + '" y2="' + f1(yb) + '"/>';
+    days.forEach((d, i) => { const xc = pl + gw * i + gw / 2, h = ph * dv(d.spend, maxS); if (d.spend > 0) s += '<rect x="' + f1(xc - bw / 2) + '" y="' + f1(base - h) + '" width="' + f1(bw) + '" height="' + f1(h) + '" rx="1.5" fill="rgba(91,157,255,.32)"/>'; });
+    const pts = []; days.forEach((d, i) => { if (d.spend > 0) pts.push([pl + gw * i + gw / 2, base - ph * clamp01(ro[i] / maxR)]); });
+    if (pts.length > 1) s += '<path d="' + pathOf(pts) + '" fill="none" stroke="' + COL.gold + '" stroke-width="2"/>';
+    pts.forEach(p => { s += '<circle cx="' + f1(p[0]) + '" cy="' + f1(p[1]) + '" r="2.4" fill="' + COL.gold + '"/>'; });
+    xticks(days.length).forEach(i => { s += '<text class="ax" x="' + f1(pl + gw * i + gw / 2) + '" y="' + (H - 6) + '" text-anchor="middle">' + ddmm(days[i].date) + '</text>'; });
+    s += hitBands(days.length, pl, gw, pt, ph) + '</svg>';
+    host.innerHTML = '<div class="chart">' + s + '</div>' + legendHTML([{ c: 'rgba(91,157,255,.6)', t: 'Investimento' }, { c: COL.gold, t: 'ROAS', line: 1 }], '<span style="color:var(--muted2)">tracejado = break-even</span>');
+    bindHits(host, days, d => '<div class="d">' + ddmm(d.date) + '</div>' + tr('Investimento', COL.meta, brlx(d.spend)) + tr('ROAS', COL.gold2, rf(dv(d.rev, d.spend))) +
+      '<div class="s">Vendas ' + int(d.sales) + ' · Fat. ' + brl0(d.rev) + '</div>');
+  }
+  // barras de investimento e faturamento lado a lado + linha de ROAS (Micro e V2)
+  function chartSpendRev(host, series) {
+    if (!series.length) { host.innerHTML = '<div class="empty">Sem dados no período pra este item.</div>'; return; }
+    const W = 780, H = 250, pl = 48, pr = 44, pt = 14, pb = 28, pw = W - pl - pr, ph = H - pt - pb, base = pt + ph;
+    const maxRS = Math.max(1, ...series.map(b => Math.max(b.spend, b.rev))), ro = series.map(b => dv(b.rev, b.spend)), maxRo = Math.max(1, ...ro);
+    const n = series.length || 1, gw = pw / n, bw = Math.max(2, Math.min(16, gw * 0.34));
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Investimento, faturamento e ROAS">' + gridLines(W, pl, pr, pt, ph, f => brl0(maxRS * f), f => one(maxRo * f));
+    const y1 = base - ph * clamp01(1 / maxRo); s += '<line class="be" x1="' + pl + '" y1="' + f1(y1) + '" x2="' + (W - pr) + '" y2="' + f1(y1) + '"/>';
+    series.forEach((b, i) => {
+      const xc = pl + gw * i + gw / 2, sh = ph * dv(b.spend, maxRS), rh = ph * dv(b.rev, maxRS);
+      if (b.spend > 0) s += '<rect x="' + f1(xc - bw - 1) + '" y="' + f1(base - sh) + '" width="' + f1(bw) + '" height="' + f1(sh) + '" rx="1.5" fill="rgba(91,157,255,.55)"/>';
+      if (b.rev > 0) s += '<rect x="' + f1(xc + 1) + '" y="' + f1(base - rh) + '" width="' + f1(bw) + '" height="' + f1(rh) + '" rx="1.5" fill="rgba(35,194,134,.6)"/>';
+    });
+    const pts = []; series.forEach((b, i) => { if (b.spend > 0) pts.push([pl + gw * i + gw / 2, base - ph * clamp01(ro[i] / maxRo)]); });
+    if (pts.length > 1) s += '<path d="' + pathOf(pts) + '" fill="none" stroke="' + COL.gold + '" stroke-width="2.2"/>';
+    pts.forEach(p => { s += '<circle cx="' + f1(p[0]) + '" cy="' + f1(p[1]) + '" r="2.6" fill="' + COL.gold + '"/>'; });
+    xticks(series.length).forEach(i => { s += '<text class="ax" x="' + f1(pl + gw * i + gw / 2) + '" y="' + (H - 7) + '" text-anchor="middle">' + series[i].label + '</text>'; });
+    s += hitBands(series.length, pl, gw, pt, ph) + '</svg>';
+    host.innerHTML = '<div class="chart">' + s + '</div>' + legendHTML([{ c: 'rgba(91,157,255,.6)', t: 'Investimento' }, { c: 'rgba(35,194,134,.6)', t: 'Faturamento' }, { c: COL.gold, t: 'ROAS', line: 1 }], '<span style="color:var(--muted2)">tracejado = break-even</span>');
+    bindHits(host, series, b => '<div class="d">' + b.label + '</div>' + tr('Investimento', COL.meta, brlx(b.spend)) + tr('Faturamento', COL.grn2, brl0(b.rev)) +
+      '<div class="s">Vendas ' + int(b.sales) + ' · ROAS ' + rf(dv(b.rev, b.spend)) + '</div>');
+  }
+
+  /* ------------------------------------------------------------------
+     Visão diária padronizada (14 colunas, igual em todas as abas)
+  ------------------------------------------------------------------ */
+  // custos = true acrescenta Custo/LP (depois do Connect) e Custo/CHK (depois da Conv. pág.); base = gasto da Meta (spendLp)
+  function dailyCells(r, ob, maxS, medCac, custos) {
+    const roas = dv(r.rev, r.spend), roasAll = dv(r.rev + (ob || 0), r.spend);
+    const cac = r.sales > 0 && r.spend > 0 ? dv(r.spend, r.sales) : null, lucro = r.rev + (ob || 0) - r.spend;
+    const a = 0.10 + 0.42 * clamp01(maxS > 0 ? r.spend / maxS : 0);
+    return '<td><span class="heat" style="background:rgba(91,157,255,' + a.toFixed(3) + ')">' + brlx(r.spend) + '</span></td>' +
+      '<td>' + brl0(r.rev) + '</td>' +
+      '<td>' + (r.spend > 0 ? pillR(roas) : '—') + '</td>' +
+      '<td>' + (r.spend > 0 ? pillR(roasAll) : '—') + '</td>' +
+      '<td>' + int(r.sales) + '</td>' +
+      '<td>' + (cac != null ? pillC(cac, medCac) : '—') + '</td>' +
+      '<td>' + ((r.impr || 0) > 0 ? brl0(dv(r.spend, r.impr) * 1000) : '—') + '</td>' +
+      '<td>' + ((r.impr || 0) > 0 ? pct(dv(r.clicks, r.impr) * 100) : '—') + '</td>' +
+      '<td>' + ((r.lpv || 0) > 0 && (r.clicks || 0) > 0 ? pct(dv(r.lpv, r.clicks) * 100) : '—') + '</td>' +
+      (custos ? '<td>' + ((r.lpv || 0) > 0 && (r.spendLp || 0) > 0 ? brl(dv(r.spendLp, r.lpv)) : '—') + '</td>' : '') +
+      '<td>' + ((r.clicks || 0) > 0 ? pct(dv(r.sales, r.clicks) * 100) : '—') + '</td>' +
+      (custos ? '<td>' + ((r.checkout || 0) > 0 && (r.spendLp || 0) > 0 ? brl(dv(r.spendLp, r.checkout)) : '—') + '</td>' : '') +
+      '<td>' + ((r.lpv || 0) > 0 ? pct(dv(r.checkout, r.lpv) * 100) : '—') + '</td>' +
+      '<td>' + ((r.checkout || 0) > 0 ? pct(dv(r.sales, r.checkout) * 100) : '—') + '</td>' +
+      '<td class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</td>';
+  }
+  function dailyTable(host, rows, obByDay, opts) {
+    if (!host) return;
+    obByDay = obByDay || {};
+    const custos = !!(opts && opts.custos);
+    rows = rows.slice().sort((a, b) => b.date.localeCompare(a.date));
+    const maxS = Math.max(1, ...rows.map(r => r.spend || 0));
+    const medCac = median(rows.map(r => (r.sales > 0 && r.spend > 0 ? r.spend / r.sales : null)).filter(x => x != null));
+    const head = '<thead><tr><th>Dia</th><th>Investimento</th><th>Faturamento</th><th>ROAS</th><th>ROAS c/OB+Up</th><th>Vendas</th><th>CAC</th><th>CPM</th><th>CTR</th><th>Connect</th>' +
+      (custos ? '<th>Custo/LP</th>' : '') + '<th>Conv. pág.</th>' + (custos ? '<th>Custo/CHK</th>' : '') + '<th>Tx Chk</th><th>Tx Compra</th><th>Lucro c/ OB+Up</th></tr></thead>';
+    let body = rows.map(r => '<tr><td>' + ddmm(r.date) + '</td>' + dailyCells(r, obByDay[r.date] || 0, maxS, medCac, custos) + '</tr>').join('');
+    if (!rows.length) body = '<tr><td colspan="' + (custos ? 16 : 14) + '" class="empty">Sem dados no período.</td></tr>';
+    const t = { spend: 0, rev: 0, sales: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, spendLp: 0 }; let tob = 0;
+    rows.forEach(r => { Object.keys(t).forEach(k => { t[k] += r[k] || 0; }); tob += obByDay[r.date] || 0; });
+    host.innerHTML = head + '<tbody>' + body + '</tbody><tfoot><tr><td>Total</td>' + dailyCells(t, tob, 0, 0, custos) + '</tr></tfoot>';
+  }
+
+  /* ------------------------------------------------------------------
+     Order bump / upsell / downsell (cartão reutilizado nas abas)
+  ------------------------------------------------------------------ */
+  const otile = (big, l, v, s) => '<div class="ot' + (big ? ' big' : '') + '"><div class="l">' + l + '</div><div class="v">' + v + '</div><div class="s">' + s + '</div></div>';
+  function obCard(statsEl, breakEl, ob, mpiSales, mpiRev, spend, r, scope, noTax) {
+    const obS = ob.obS, obR = ob.obR, dsS = ob.dsS, dsR = ob.dsR, upS = ob.upS - dsS, upR = ob.upR - dsR;
+    const pb = upBaseOf(scope, r), upBase = pb != null ? pb : mpiSales, pS = upStart();
+    const rf0 = refusedOf(scope, r), dS = dsStart(), refused = rf0 != null ? rf0 : Math.max(0, upBase - upS);
+    const roasBase = dv(mpiRev, spend), fatTot = mpiRev + ob.rev, roasAll = dv(fatTot, spend), roasOB = dv(mpiRev + obR, spend);
+    statsEl.innerHTML =
+      otile(false, 'Vendas Order Bump', int(obS), 'take rate <b>' + pct(dv(obS, mpiSales) * 100) + '</b> · de ' + int(mpiSales) + ' MPI') +
+      otile(false, 'Vendas Upsell', int(upS), 'conv. <b>' + pct(dv(upS, upBase) * 100) + '</b> · de ' + int(upBase) + ' vendas MPI' + (pS && upBase !== mpiSales ? ' (desde ' + ddmm(pS) + ')' : '')) +
+      otile(false, 'Vendas Downsell', int(dsS), 'conv. <b>' + pct(dv(dsS, refused) * 100) + '</b> · de ' + int(refused) + ' que recusaram o upsell' + (dS ? ' (desde ' + ddmm(dS) + ')' : '')) +
+      otile(false, 'Faturamento extra', brl0(ob.rev), 'OB <b>' + brl0(obR) + '</b> · upsell <b>' + brl0(upR) + '</b> · downsell <b>' + brl0(dsR) + '</b>') +
+      otile(true, 'Faturamento Total', brl0(fatTot), 'MPI + OB + upsell') +
+      otile(true, 'ROAS c/ OB', rf(roasOB), 'só order bump') +
+      otile(true, 'ROAS c/ OB + Up', rf(roasAll), roasAll >= 1 ? '✓ no lucro' : 'sobe de ' + rf(roasBase));
+    const maxR = Math.max(1, ...OB_KEYS.map(k => (ob.by[k] ? ob.by[k].r : 0))), tot = ob.rev || 1;
+    const row = k => {
+      const b = ob.by[k] || { s: 0, r: 0 }, w = maxR > 0 ? Math.max(2, b.r / maxR * 100) : 0;
+      return '<div class="obrow"><div class="top"><span class="nm">' + esc(OB_LABEL[k]) + '</span><span class="nums">' + int(b.s) + ' vendas · <b>' + brl0(b.r) + '</b> · ' + pct(dv(b.r, tot) * 100) + '</span></div><div class="track"><span style="width:' + w.toFixed(1) + '%"></span></div></div>';
+    };
+    const step = (l, v, s, cls) => '<div class="fstep' + (cls ? ' ' + cls : '') + '"><div class="l">' + l + '</div><div class="v">' + v + '</div><div class="s">' + s + '</div></div>';
+    const arw = '<div class="arw">›</div>';
+    const flow = '<div class="flow">' +
+      step('Compraram o MPI', int(upBase), pS && upBase !== mpiSales ? 'desde ' + ddmm(pS) + ' (início do upsell)' : 'base do funil pós-compra') + arw +
+      step('Aceitaram o upsell', int(upS), 'conv. <b>' + pct(dv(upS, upBase) * 100) + '</b> das vendas MPI', 'up') + arw +
+      step('Recusaram o upsell', int(refused), dS ? 'desde ' + ddmm(dS) + ' (início do downsell)' : 'viram o downsell') + arw +
+      step('Aceitaram o downsell', int(dsS), 'conv. <b>' + pct(dv(dsS, refused) * 100) + '</b> de quem recusou', 'ds') + arw +
+      step('Pós-compra total', int(upS + dsS), '<b>' + pct(dv(upS + dsS, upBase) * 100) + '</b> das vendas MPI') + '</div>';
+    breakEl.innerHTML = '<div class="grp">Funil pós-compra (upsell → downsell)</div>' + flow +
+      '<div class="grp">Order bump (checkout)</div>' + BUMPS.map(row).join('') +
+      '<div class="grp">Upsell e downsell (pós-compra)</div>' + UPS.map(row).join('') +
+      '<div class="foot-note">Order bump = produto levado no checkout do MPI. Upsell = oferta pós-compra (Lastro). Downsell = o mesmo Lastro com cerca de 50% de desconto para quem recusou o upsell; a separação é pelo valor da venda (R$ 60 a R$ 150 = downsell). Conversão do downsell = downsell ÷ (vendas MPI − upsell). Faturamento líquido. ROAS c/ OB = só order bump; ROAS c/ OB + Up = order bump + upsell + downsell, divididos pelo investimento' + (noTax ? '' : ' com imposto') + '.</div>';
+  }
+
+  /* ------------------------------------------------------------------
+     Árvore Campanha › Conjunto › Anúncio (abas Meta e Google)
+  ------------------------------------------------------------------ */
+  const node = (name, full) => ({ name, full, spend: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, sales: 0, rev: 0, vv: 0, imv: 0, spendLp: 0, kids: {} });
+  // spendLp = gasto de quem mede LPV e checkout (Meta); o Google não tem esses dados e fica fora do Custo/LP e do Custo/CHK
+  const spendLpOf = r => (r.spendLp != null ? r.spendLp : r.channel === 'google' ? 0 : r.spend || 0);
+  function add(n, r) { n.spend += r.spend || 0; n.impr += r.impr || 0; n.clicks += r.clicks || 0; n.lpv += r.lpv || 0; n.checkout += r.checkout || 0; n.sales += r.sales || 0; n.rev += r.rev || 0; n.vv += r.vv || 0; n.imv += r.imv || 0; n.spendLp += spendLpOf(r); }
+  function buildTree(rows) {
+    const c = {};
+    rows.forEach(r => {
+      const cn = c[r.campaign] || (c[r.campaign] = node(pretty(r.campaign), r.campaign)); add(cn, r);
+      const sn = cn.kids[r.adset] || (cn.kids[r.adset] = node(pretty(r.adset), r.adset)); add(sn, r);
+      const an = sn.kids[r.ad] || (sn.kids[r.ad] = node(pretty(r.ad), r.ad)); add(an, r);
+    });
+    return c;
+  }
+  function action(n, medR) {
+    if (n.spend === 0 && n.sales > 0) return ['s/ gasto', 'a-ins'];
+    if (n.spend > 0 && n.sales === 0) return ['Pausar', 'a-pause'];
+    if (n.sales < 3) return ['Dado insuf.', 'a-ins'];
+    if (medR <= 0) return ['—', 'a-ins'];
+    const q = dv(n.rev, n.spend) / medR;
+    return q >= 1.2 ? ['Acelerar', 'a-acel'] : q <= 0.6 ? ['Revisar', 'a-rev'] : ['Manter', 'a-mant'];
+  }
+  const ACT_RANK = { 'Acelerar': 0, 'Manter': 1, 'Revisar': 2, 'Pausar': 3, 's/ gasto': 4, 'Dado insuf.': 5 };
+  function treeCols(cfg) {
+    const c = [['name'], ['spend', 'Gasto'], ['cpm', 'CPM'], ['ctr', 'CTR'], ['cpc', 'CPC']];
+    if (cfg.hasCheckout) c.push(['txchk', 'Tx Chk'], ['txcpr', 'Tx Compra']);
+    c.push(['sales', 'Vendas'], ['cac', 'CAC'], ['rev', 'Faturamento'], ['roas', 'ROAS'], ['roasob', 'ROAS c/OB'], ['roasobup', 'ROAS c/OB+Up'], ['act', 'Ação']);
+    return c;
+  }
+  function treeCell(k, n, medR, medC, ops, ups) {
+    switch (k) {
+      case 'spend': return brlx(n.spend);
+      case 'cpm': return n.impr > 0 ? brl(dv(n.spend, n.impr) * 1000) : '—';
+      case 'ctr': return n.impr > 0 ? pct(dv(n.clicks, n.impr) * 100) : '—';
+      case 'cpc': return n.clicks > 0 ? brl(dv(n.spend, n.clicks)) : '—';
+      case 'txchk': return n.lpv > 0 ? pct(dv(n.checkout, n.lpv) * 100) : '—';
+      case 'txcpr': return n.checkout > 0 ? pct(dv(n.sales, n.checkout) * 100) : '—';
+      case 'sales': return int(n.sales);
+      case 'cac': return n.sales > 0 && n.spend > 0 ? pillC(dv(n.spend, n.sales), medC) : '—';
+      case 'rev': return brl0(n.rev);
+      case 'roas': return n.spend > 0 ? pillR(dv(n.rev, n.spend)) : '—';
+      case 'roasob': return n.spend > 0 ? pillR(dv(n.rev + n.sales * ops, n.spend)) : '—';
+      case 'roasobup': return n.spend > 0 ? pillR(dv(n.rev + n.sales * (ops + ups), n.spend)) : '—';
+      case 'act': { const t = action(n, medR); return '<span class="act ' + t[1] + '">' + t[0] + '</span>'; }
+    }
+    return '';
+  }
+  // valor de ordenação: menor = melhor (1º clique ordena do melhor para o pior)
+  function treeSortVal(k, n, medR, ops, ups) {
+    switch (k) {
+      case 'spend': return -n.spend; case 'sales': return -n.sales; case 'rev': return -n.rev;
+      case 'cpm': return n.impr > 0 ? dv(n.spend, n.impr) * 1000 : Infinity;
+      case 'ctr': return n.impr > 0 ? -dv(n.clicks, n.impr) : Infinity;
+      case 'cpc': return n.clicks > 0 ? dv(n.spend, n.clicks) : Infinity;
+      case 'txchk': return n.lpv > 0 ? -dv(n.checkout, n.lpv) : Infinity;
+      case 'txcpr': return n.checkout > 0 ? -dv(n.sales, n.checkout) : Infinity;
+      case 'cac': return n.sales > 0 && n.spend > 0 ? dv(n.spend, n.sales) : Infinity;
+      case 'roas': return n.spend > 0 ? -dv(n.rev, n.spend) : Infinity;
+      case 'roasob': return n.spend > 0 ? -dv(n.rev + n.sales * ops, n.spend) : Infinity;
+      case 'roasobup': return n.spend > 0 ? -dv(n.rev + n.sales * (ops + ups), n.spend) : Infinity;
+      case 'act': { const q = ACT_RANK[action(n, medR)[0]]; return q == null ? 9 : q; }
+    }
+    return 0;
+  }
+  function renderTree(cfg, r) {
+    const T = ST.tree[cfg.key], S = srcData(cfg), host = $(cfg.pfx + '-tree');
+    const ops = obPerSale(r, cfg.pfx, 'ob'), ups = obPerSale(r, cfg.pfx, 'up');
+    const camps = buildTree(S.grain.filter(x => inR(x.date, r)));
+    const lr = [], lc = [];
+    Object.keys(camps).forEach(ck => { if (ck === SEM) return; const c = camps[ck];
+      Object.keys(c.kids).forEach(sk => { const sn = c.kids[sk]; Object.keys(sn.kids).forEach(ak => { const an = sn.kids[ak]; if (an.spend > 0 && an.sales > 0) { lr.push(dv(an.rev, an.spend)); lc.push(dv(an.spend, an.sales)); } }); }); });
+    const medR = median(lr), medC = median(lc), ss = T.sort;
+    const cmp = (a, b) => {
+      if (ss.k === 'name') { const q = String(a.name).localeCompare(String(b.name), 'pt', { numeric: true }); return ss.rev ? -q : q; }
+      const va = treeSortVal(ss.k, a, medR, ops, ups), vb = treeSortVal(ss.k, b, medR, ops, ups), na = !isFinite(va), nb = !isFinite(vb);
+      if (na && nb) return (b.rev || 0) - (a.rev || 0);
+      if (na) return 1; if (nb) return -1;
+      let q = va - vb; if (q === 0) q = (b.rev || 0) - (a.rev || 0);
+      return ss.rev ? -q : q;
+    };
+    const keys = obj => Object.keys(obj).sort((x, y) => cmp(obj[x], obj[y]));
+    const order = keys(camps);
+    if (!T.init) { order.slice(0, 3).forEach(ck => { T.exp['c:' + ck] = true; }); T.init = true; }
+    const cols = treeCols(cfg);
+    const head = '<thead><tr>' + cols.map(c => { const on = ss.k === c[0], lab = c[0] === 'name' ? 'Campanha › ' + cfg.mid + ' › Anúncio' : c[1];
+      return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '">' + lab + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
+    const rowHTML = (n, lvl, key, kids) => '<tr class="lv' + lvl + (kids ? ' par' : '') + '" data-key="' + encodeURIComponent(key) + '"><td><span title="' + esc(n.full || n.name) + '"><span class="car' + (kids ? (T.exp[key] ? ' open' : '') : ' leaf') + '">' + (kids ? '▶' : '•') + '</span> ' + esc(n.name) + '</span></td>' +
+      cols.slice(1).map(c => '<td>' + treeCell(c[0], n, medR, medC, ops, ups) + '</td>').join('') + '</tr>';
+    const out = [];
+    order.forEach(ck => { const c = camps[ck], k0 = 'c:' + ck; out.push(rowHTML(c, 0, k0, Object.keys(c.kids).length > 0));
+      if (T.exp[k0]) keys(c.kids).forEach(sk => { const sn = c.kids[sk], k1 = k0 + '|s:' + sk; out.push(rowHTML(sn, 1, k1, Object.keys(sn.kids).length > 0));
+        if (T.exp[k1]) keys(sn.kids).forEach(ak => out.push(rowHTML(sn.kids[ak], 2, k1 + '|a:' + ak, false))); }); });
+    if (!out.length) out.push('<tr><td colspan="' + cols.length + '" class="empty">Sem dados no período.</td></tr>');
+    host.innerHTML = head + '<tbody>' + out.join('') + '</tbody>';
+    $(cfg.pfx + '-tlegend').innerHTML = '<span><span class="act a-acel">Acelerar</span> ROAS ≥ 1,2× a mediana</span><span><span class="act a-rev">Revisar</span> ROAS ≤ 0,6×</span><span><span class="act a-pause">Pausar</span> gastou e não vendeu</span>' +
+      '<span style="color:var(--muted2)">clique num cabeçalho p/ ordenar (melhor→pior); clique de novo p/ inverter</span><span style="color:var(--muted2)">ROAS c/OB = só order bump · ROAS c/OB+Up = order bump + upsell · ambos alocados ∝ vendas (estimativa)</span>';
+    host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'); if (ss.k === k) ss.rev = !ss.rev; else { ss.k = k; ss.rev = false; } renderTree(cfg, curRange()); }));
+    host.querySelectorAll('tr.par').forEach(tr0 => tr0.addEventListener('click', () => { const k = decodeURIComponent(tr0.getAttribute('data-key')); T.exp[k] = !T.exp[k]; renderTree(cfg, curRange()); }));
+  }
+
+  /* ------------------------------------------------------------------
+     Insights (acelerar / pausar)
+  ------------------------------------------------------------------ */
+  function groupBy(rows, kf) { const m = {}; rows.forEach(r => { const k = kf(r); if (k == null) return; const n = m[k] || (m[k] = { key: k, spend: 0, sales: 0, rev: 0, clicks: 0 }); n.spend += r.spend || 0; n.sales += r.sales || 0; n.rev += r.rev || 0; n.clicks += r.clicks || 0; }); return Object.keys(m).map(k => m[k]); }
+  const insCard = (kind, icon, tag, title, desc) => '<div class="ins ' + kind + '"><div class="ic">' + icon + '</div><div><div class="it">' + title + '</div><div class="id">' + desc + '</div><span class="tag">' + tag + '</span></div></div>';
+  const cut52 = s => (s.length > 52 ? s.slice(0, 52) + '…' : s);
+  function renderInsights(cfg, r) {
+    const S = srcData(cfg), rows = S.grain.filter(x => inR(x.date, r)), a = sumDaily(S, r), acc = dv(a.rev, a.spend), out = [];
+    const camps = groupBy(rows, x => (x.campaign === SEM ? null : x.campaign)).filter(n => n.spend > 0);
+    const ads = groupBy(rows, x => (x.ad === SEM || x.campaign === SEM ? null : x.ad + ' ⟨' + x.campaign + '⟩')).filter(n => n.spend > 0);
+    const rz = n => dv(n.rev, n.spend);
+    camps.filter(n => n.sales >= 8 && rz(n) >= Math.max(1, acc * 1.15)).sort((x, y) => rz(y) - rz(x)).slice(0, 2).forEach(n => out.push(insCard('acel', '🚀', 'Escalar', esc(cut52(n.key)),
+      'ROAS <b>' + rf(rz(n)) + '</b> (' + pct((rz(n) / acc - 1) * 100) + ' acima da média) · <b>' + int(n.sales) + '</b> vendas · CAC <b>' + brl0(dv(n.spend, n.sales)) + '</b> · gasto ' + brl0(n.spend) + '. Tem espaço p/ aumentar orçamento.')));
+    const good = ads.filter(n => n.sales >= 6).sort((x, y) => rz(y) - rz(x));
+    if (good.length && rz(good[0]) >= acc * 1.1) { const g = good[0]; out.push(insCard('acel', '🎯', 'Criativo campeão', esc(g.key.split(' ⟨')[0]),
+      'Melhor ROAS entre os anúncios: <b>' + rf(rz(g)) + '</b> · ' + int(g.sales) + ' vendas · CAC ' + brl0(dv(g.spend, g.sales)) + '. Vale duplicar em novos conjuntos/públicos.')); }
+    camps.filter(n => n.sales === 0 && n.spend >= a.spend * 0.01).sort((x, y) => y.spend - x.spend).slice(0, 2).forEach(n => out.push(insCard('pause', '⛔', 'Pausar', esc(cut52(n.key)),
+      'Gastou <b>' + brl0(n.spend) + '</b> e <b>não gerou venda</b> no período. Candidata a pausa imediata.')));
+    camps.filter(n => n.sales > 0 && rz(n) <= acc * 0.6 && n.spend >= a.spend * 0.03).sort((x, y) => (x.rev - x.spend) - (y.rev - y.spend)).slice(0, 2).forEach(n => out.push(insCard('pause', '⚠️', 'Revisar', esc(cut52(n.key)),
+      'ROAS <b>' + rf(rz(n)) + '</b> (bem abaixo da média ' + rf(acc) + ') · gasto ' + brl0(n.spend) + ' p/ ' + brl0(n.rev) + ' · prejuízo ' + brl0(n.spend - n.rev) + '. Reveja criativo/público ou corte.')));
+    out.push(insCard('info', '📊', 'Panorama do período', acc >= 1 ? 'Operação no lucro (ROAS ' + rf(acc) + ')' : 'Break-even em ROAS 1,00 — falta ' + pct((1 - acc) * 100) + ' p/ empatar',
+      '<b>' + int(a.sales) + '</b> vendas · faturamento <b>' + brl0(a.rev) + '</b> · investimento ' + brl0(a.spend) + ' · CAC médio ' + brl0(dv(a.spend, a.sales)) + ' · ticket ' + brl(dv(a.rev, a.sales)) + '. ' + (cfg.taxed ? 'Lembrando: front-end de baixo ticket — o lucro real aparece com order bump/upsell.' : '')));
+    $(cfg.pfx + '-ins').innerHTML = out.join('');
+  }
+
+  /* ------------------------------------------------------------------
+     Abas Meta e Google
+  ------------------------------------------------------------------ */
+  function renderSource(cfg, r, p) {
+    const S = srcData(cfg), a = sumDaily(S, r), pa = sumDaily(S, p), days = daysIn(S, r), ob = obAgg(r, cfg.pfx);
+    $(cfg.pfx + '-kpi').innerHTML = kpiColumn(cfg, a, pa, ob);
+    $(cfg.pfx + '-fun').innerHTML = funnelHTML(cfg, a, pa);
+    chartSales($(cfg.pfx + '-cs'), days);
+    chartSpendRoas($(cfg.pfx + '-cr'), days);
+    obCard($(cfg.pfx + '-obs'), $(cfg.pfx + '-obb'), ob, a.sales, a.rev, a.spend, r, cfg.pfx, !cfg.taxed);
+    renderInsights(cfg, r);
+    // Custo/LP e Custo/CHK: base = gasto de quem mede LPV e checkout (Meta); no Google ficam com "—"
+    dailyTable($(cfg.pfx + '-daily'), days.map(d => Object.assign({}, d, { spendLp: cfg.hasCheckout ? d.spend || 0 : 0 })), obDayRev(ob), { custos: true });
+    renderTree(cfg, r);
+  }
+
+  /* ------------------------------------------------------------------
+     Visão Geral
+  ------------------------------------------------------------------ */
+  const qcard = (cls, l, v, s) => '<div class="q' + (cls ? ' ' + cls : '') + '"><div class="l">' + l + '</div><div class="v">' + v + '</div>' + (s ? '<div class="s">' + s + '</div>' : '') + '</div>';
+  const gtile = (hero, l, v, s, cls) => '<div class="gt' + (hero ? ' hero' : '') + '"><div class="l">' + l + '</div><div class="v' + (cls ? ' ' + cls : '') + '">' + v + '</div><div class="s">' + s + '</div></div>';
+  function renderGoal() {
+    const host = $('geral-goal'), g = goalData(); if (!host || !g) return;
+    const fill = g.done || g.onTrack ? COL.grn : COL.warn;
+    const projCls = g.proj >= g.goal ? 'pos' : 'neg', projSub = g.proj >= g.goal ? 'bate a meta no ritmo atual' : brl0(g.goal - g.proj) + ' abaixo da meta';
+    let sv, sc, ssub;
+    if (g.done) { sv = 'Meta batida 🎉'; sc = 'pos'; ssub = 'investimento do mês completo'; }
+    else if (g.onTrack) { sv = 'No ritmo'; sc = 'pos'; ssub = brl0(g.ahead) + ' adiantado vs. ideal de hoje'; }
+    else { sv = 'Atrasado'; sc = 'neg'; ssub = brl0(-g.ahead) + ' atrás do ideal de hoje'; }
+    host.innerHTML = '<div class="gl-head"><span class="gl-month">' + monthLabel(ST.maxDate) + ' · dia ' + g.dayN + ' de ' + g.mDays + '</span><span class="gl-pct"><b>' + one(g.pct * 100) + '%</b> da meta</span></div>' +
+      '<div class="gl-bar"><span class="gl-fill" style="width:' + (clamp01(g.pct) * 100).toFixed(1) + '%;background:' + fill + '"></span><span class="gl-mark" style="left:' + (clamp01(g.dayN / g.mDays) * 100).toFixed(1) + '%" title="onde deveria estar hoje"></span></div>' +
+      '<div class="gl-scale"><span>Investido <b>' + brl0(g.inv) + '</b></span><span class="gm">▲ ideal hoje ' + brl0(g.target) + '</span><span>Meta <b>' + brl0(g.goal) + '</b></span></div>' +
+      '<div class="gl-tiles">' +
+      gtile(true, 'Necessário por dia', g.done ? '✓ meta batida' : brl0(g.perDay), g.done ? 'sobra ' + brl0(g.inv - g.goal) : 'nos próximos <b>' + g.dr + '</b> dia' + (g.dr === 1 ? '' : 's') + ' · falta ' + brl0(g.falta)) +
+      gtile(false, 'Ritmo atual', brl0(g.pace) + '/dia', 'média dos ' + g.dayN + ' dias do mês') +
+      gtile(false, 'Projeção do mês', brl0(g.proj), projSub, projCls) +
+      gtile(false, 'Status', sv, ssub, sc) + '</div>';
+  }
+  function obSeries(r, ob) {
+    const mpi = {}; combineDaily(r).forEach(d => { mpi[d.date] = (mpi[d.date] || 0) + (d.sales || 0); });
+    const dates = {}; Object.keys(mpi).forEach(d => { dates[d] = 1; }); Object.keys(ob.byCat).forEach(d => { dates[d] = 1; });
+    return Object.keys(dates).filter(isISO).sort().map(d => {
+      const c = ob.byCat[d] || { obS: 0, obR: 0, upS: 0, upR: 0, dsS: 0, dsR: 0 }, ms = mpi[d] || 0;
+      const upS = c.upS - c.dsS, upR = c.upR - c.dsR, rec = Math.max(0, ms - upS);
+      return { date: d, label: ddmm(d), mpiS: ms, obS: c.obS, obR: c.obR, upS, upR, dsS: c.dsS, dsR: c.dsR, rec,
+        obConv: ms > 0 ? c.obS / ms * 100 : 0, upConv: ms > 0 ? upS / ms * 100 : 0, dsConv: rec > 0 ? c.dsS / rec * 100 : 0 };
+    });
+  }
+  function obChart(host, series) {
+    if (series.length < 2) { host.innerHTML = '<div class="empty">Histórico insuficiente no período.</div>'; return; }
+    const W = 840, H = 250, pl = 34, pr = 46, pt = 14, pb = 26, pw = W - pl - pr, ph = H - pt - pb, bs = pt + ph;
+    const maxT = Math.max(1, ...series.map(o => o.obS + o.upS + o.dsS)), maxC = Math.max(1, ...series.map(o => Math.max(o.obConv, o.upConv, o.dsConv)));
+    const n = series.length, gw = pw / n, bw = Math.max(3, Math.min(16, gw * 0.5)), x = i => pl + gw * i + gw / 2;
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Order bump, upsell e downsell por dia">' + gridLines(W, pl, pr, pt, ph, f => Math.round(maxT * f), f => NF0.format(Math.round(maxC * f)) + '%');
+    series.forEach((o, i) => {
+      const hob = ph * dv(o.obS, maxT), hup = ph * dv(o.upS, maxT), hds = ph * dv(o.dsS, maxT), xc = x(i);
+      if (o.obS > 0) s += '<rect x="' + f1(xc - bw / 2) + '" y="' + f1(bs - hob) + '" width="' + f1(bw) + '" height="' + f1(hob) + '" rx="1.5" fill="rgba(232,182,74,.5)"/>';
+      if (o.upS > 0) s += '<rect x="' + f1(xc - bw / 2) + '" y="' + f1(bs - hob - hup) + '" width="' + f1(bw) + '" height="' + f1(Math.max(1.5, hup)) + '" rx="1.5" fill="rgba(95,227,176,.85)"/>';
+      if (o.dsS > 0) s += '<rect x="' + f1(xc - bw / 2) + '" y="' + f1(bs - hob - hup - hds) + '" width="' + f1(bw) + '" height="' + f1(Math.max(1.5, hds)) + '" rx="1.5" fill="rgba(167,139,250,.85)"/>';
+    });
+    const line = (k, c) => { const pts = series.map((o, i) => [x(i), bs - ph * clamp01(o[k] / maxC)]); return '<path d="' + pathOf(pts) + '" fill="none" stroke="' + c + '" stroke-width="2.2"/>' + pts.map(p => '<circle cx="' + f1(p[0]) + '" cy="' + f1(p[1]) + '" r="2.1" fill="' + c + '"/>').join(''); };
+    s += line('obConv', COL.gold) + line('upConv', COL.grn2) + line('dsConv', COL.violet);
+    const step = Math.max(1, Math.ceil(n / 12));
+    series.forEach((o, i) => { if (i % step === 0 || i === n - 1) s += '<text class="ax" x="' + f1(x(i)) + '" y="' + (H - 7) + '" text-anchor="middle">' + o.label + '</text>'; });
+    s += hitBands(n, pl, gw, pt, ph) + '</svg>';
+    host.innerHTML = '<div class="chart">' + s + '</div>' + legendHTML([
+      { c: 'rgba(232,182,74,.7)', t: 'Vendas order bump' }, { c: 'rgba(95,227,176,.9)', t: 'Vendas upsell' }, { c: COL.gold, t: 'Conv. OB %', line: 1 }, { c: COL.grn2, t: 'Conv. upsell %', line: 1 },
+      { c: 'rgba(167,139,250,.9)', t: 'Vendas downsell' }, { c: COL.violet, t: 'Conv. downsell %', line: 1 }], '<span style="color:var(--muted2)">OB e upsell = ÷ vendas MPI · downsell = ÷ quem recusou o upsell</span>');
+    bindHits(host, series, o => '<div class="d">' + o.label + '</div>' + tr('Order bump', COL.gold2, int(o.obS) + ' vendas · ' + pct(o.obConv)) + tr('Upsell', COL.grn2, int(o.upS) + ' vendas · ' + pct(o.upConv)) +
+      tr('Downsell', COL.violet, int(o.dsS) + ' vendas · ' + pct(o.dsConv) + ' de ' + int(o.rec)) + '<div class="s">Vendas MPI ' + int(o.mpiS) + ' · Fat OB ' + brl0(o.obR) + ' · upsell ' + brl0(o.upR) + ' · downsell ' + brl0(o.dsR) + '</div>');
+  }
+  function renderObDaily(r, ob) {
+    const series = obSeries(r, ob), nd = series.length || 1;
+    let totMpi = 0; series.forEach(o => { totMpi += o.mpiS; });
+    const last = series.length ? series[series.length - 1] : { obS: 0, upS: 0, dsS: 0, obConv: 0, upConv: 0, dsConv: 0 };
+    const pS = upStart(), dS = dsStart(); let tUp = 0, tDs = 0, tRec = 0, tMpiUp = 0, ndUp = 0, ndDs = 0;
+    series.forEach(o => { tUp += o.upS; tDs += o.dsS; if (pS && o.date >= pS) { tMpiUp += o.mpiS; ndUp++; } if (dS && o.date >= dS) { tRec += o.rec; ndDs++; } });
+    ndUp = ndUp || 1; ndDs = ndDs || 1;
+    const hj = ST.maxDate ? ddmm(ST.maxDate) : '—';
+    $('geral-obus').innerHTML =
+      otile(false, 'Order bump · hoje', int(last.obS), 'conv <b>' + pct(last.obConv) + '</b> · ' + hj) +
+      otile(false, 'Upsell · hoje', int(last.upS), 'conv <b>' + pct(last.upConv) + '</b> · ' + hj) +
+      otile(false, 'Downsell · hoje', int(last.dsS || 0), 'conv <b>' + pct(last.dsConv || 0) + '</b> de quem recusou · ' + hj) +
+      otile(false, 'Order bump · média/dia', one(ob.obS / nd), 'take rate médio <b>' + pct(dv(ob.obS, totMpi) * 100) + '</b>') +
+      otile(false, 'Upsell · média/dia', one(tUp / ndUp), 'conv. média <b>' + pct(dv(tUp, tMpiUp) * 100) + '</b>' + (pS ? ' · desde ' + ddmm(pS) : '')) +
+      otile(false, 'Downsell · média/dia', one(tDs / ndDs), 'conv. média <b>' + pct(dv(tDs, tRec) * 100) + '</b> de quem recusou' + (dS ? ' · desde ' + ddmm(dS) : ''));
+    obChart($('geral-obuc'), series);
+    const head = '<thead><tr><th>Dia</th><th>Vendas MPI</th><th>Vendas OB</th><th>Conv. OB</th><th>Vendas Upsell</th><th>Conv. Upsell</th><th>Vendas Downsell</th><th>Conv. Downsell</th><th>Fat. OB</th><th>Fat. Upsell</th><th>Fat. Downsell</th></tr></thead>';
+    const body = series.slice().reverse().map(o => '<tr><td>' + o.label + '</td><td>' + int(o.mpiS) + '</td><td>' + int(o.obS) + '</td><td>' + (o.mpiS > 0 ? pct(o.obConv) : '—') + '</td><td>' + int(o.upS) + '</td><td>' + (o.mpiS > 0 ? pct(o.upConv) : '—') + '</td><td>' + int(o.dsS) + '</td><td>' + (o.rec > 0 ? pct(o.dsConv) : '—') + '</td><td>' + brl0(o.obR) + '</td><td>' + brl0(o.upR) + '</td><td>' + brl0(o.dsR) + '</td></tr>').join('');
+    let tM = 0, tOB = 0, tUP = 0, tOBr = 0, tUPr = 0, tDS = 0, tDSr = 0, tREC = 0, tMU = 0;
+    series.forEach(o => { tM += o.mpiS; tOB += o.obS; tUP += o.upS; tOBr += o.obR; tUPr += o.upR; tDS += o.dsS; tDSr += o.dsR; if (!pS || o.date >= pS) tMU += o.mpiS; if (!dS || o.date >= dS) tREC += o.rec; });
+    const foot = '<tfoot><tr><td>Total</td><td>' + int(tM) + '</td><td>' + int(tOB) + '</td><td>' + (tM > 0 ? pct(tOB / tM * 100) : '—') + '</td><td>' + int(tUP) + '</td><td>' + (tMU > 0 ? pct(tUP / tMU * 100) : '—') + '</td><td>' + int(tDS) + '</td><td>' + (tREC > 0 ? pct(tDS / tREC * 100) : '—') + '</td><td>' + brl0(tOBr) + '</td><td>' + brl0(tUPr) + '</td><td>' + brl0(tDSr) + '</td></tr></tfoot>';
+    $('geral-obut').innerHTML = head + '<tbody>' + body + '</tbody>' + foot;
+  }
+  function renderGeral(r) {
+    const am = sumDaily(ST.META, r), ag = sumDaily(ST.GOOG, r);
+    const spend = am.spend + ag.spend, spendRaw = am.spendRaw + ag.spendRaw, sales = am.sales + ag.sales, rev = am.rev + ag.rev;
+    const roas = dv(rev, spend), lucroMpi = rev - spend, cac = dv(spend, sales), ticket = dv(rev, sales);
+    const ob = obAgg(r, null), fatTot = rev + ob.rev, lucro = fatTot - spend, roasAll = dv(fatTot, spend), roasOB = dv(rev + ob.obR, spend);
+    $('geral-quad').innerHTML =
+      qcard('', 'Investimento Gerenciador', brl0(spendRaw), 'sem imposto') +
+      qcard('', 'Investimento c/ Imposto', brl0(spend), 'imposto Meta +13,85%') +
+      qcard('', 'Faturamento', brl0(rev), 'só MPI · ticket <b>' + brl(ticket) + '</b>') +
+      qcard('gold', 'Faturamento Total', brl0(fatTot), 'MPI + order bump + upsell (<b>' + brl0(ob.obR) + '</b> OB · <b>' + brl0(ob.upR) + '</b> up)') +
+      qcard('', 'Vendas', int(sales), 'só MPI · CAC <b>' + brl0(cac) + '</b>') +
+      qcard('gold', 'Vendas Totais', int(sales + ob.sales), 'MPI + order bump + upsell (<b>' + int(ob.obS) + '</b> OB · <b>' + int(ob.upS) + '</b> up)') +
+      qcard('big', 'ROAS c/ Imposto', rf(roas), 'só MPI') +
+      qcard('gold', 'ROAS c/ OB', rf(roasOB), 'com order bump') +
+      qcard('gold', 'ROAS c/ OB + Up', rf(roasAll), 'com order bump + upsell') +
+      qcard('', 'Lucro', brl0(lucro), (lucro >= 0 ? '<span class="pos">positivo</span>' : '<span class="neg">negativo</span>') + ' · fat. total − invest') +
+      qcard('', 'Meta', int(am.sales) + ' vendas', 'ROAS ' + rf(dv(am.rev, am.spend)) + ' · ' + brl0(am.rev)) +
+      qcard('', 'Google / YouTube', int(ag.sales) + ' vendas', 'ROAS ' + rf(dv(ag.rev, ag.spend)) + ' · ' + brl0(ag.rev));
+    const split = (t, vm, vg) => { let tot = vm + vg; if (tot <= 0) tot = 1; const wm = vm / tot * 100, wg = vg / tot * 100;
+      return '<div class="split-t">' + t + '</div><div class="split">' + (wm > 0 ? '<span style="width:' + wm.toFixed(1) + '%;background:' + COL.meta + '" title="Meta">' + (wm > 10 ? NF0.format(Math.round(wm)) + '%' : '') + '</span>' : '') +
+        (wg > 0 ? '<span style="width:' + wg.toFixed(1) + '%;background:' + COL.goog + '" title="Google">' + (wg > 10 ? NF0.format(Math.round(wg)) + '%' : '') + '</span>' : '') + '</div>'; };
+    $('geral-split').innerHTML = split('Faturamento', am.rev, ag.rev) + split('Investimento', am.spend, ag.spend) + split('Vendas', am.sales, ag.sales) +
+      '<div class="legend"><span><span class="dot" style="background:' + COL.meta + '"></span>Meta Ads</span><span><span class="dot" style="background:' + COL.goog + '"></span>Google / YouTube</span></div>';
+    const row = (name, dot, x) => { const z = dv(x.rev, x.spend), lu = x.rev - x.spend;
+      return '<tr><td><span class="src"><i style="background:' + dot + '"></i>' + name + '</span></td><td>' + brl0(x.spend) + '</td><td>' + int(x.sales) + '</td><td>' + brl0(x.rev) + '</td><td>' + (x.sales ? brl(dv(x.rev, x.sales)) : '—') + '</td><td>' + (x.sales ? brl0(dv(x.spend, x.sales)) : '—') + '</td><td>' + (x.spend > 0 ? pillR(z) : '—') + '</td><td class="' + (lu >= 0 ? 'pos' : 'neg') + '">' + brl0(lu) + '</td></tr>'; };
+    $('geral-cmp').innerHTML = '<thead><tr><th>Origem</th><th>Investimento</th><th>Vendas</th><th>Faturamento</th><th>Ticket</th><th>CAC</th><th>ROAS</th><th>Lucro</th></tr></thead><tbody>' +
+      row('Meta Ads', COL.meta, am) + row('Google / YouTube', COL.goog, ag) + '</tbody><tfoot><tr><td>Total</td><td>' + brl0(spend) + '</td><td>' + int(sales) + '</td><td>' + brl0(rev) + '</td><td>' + (sales ? brl(ticket) : '—') + '</td><td>' + (sales ? brl0(cac) : '—') + '</td><td>' + (spend > 0 ? pillR(roas) : '—') + '</td><td class="' + (lucroMpi >= 0 ? 'pos' : 'neg') + '">' + brl0(lucroMpi) + '</td></tr></tfoot>';
+    obCard($('geral-obs'), $('geral-obb'), ob, sales, rev, spend, r, null, false);
+    renderObDaily(r, ob);
+    dailyTable($('geral-daily'), combineDaily(r), obDayRev(ob), { custos: true });
+  }
+
+  /* ------------------------------------------------------------------
+     Consolidado
+  ------------------------------------------------------------------ */
+  const ccard = (l, v, s, cls) => '<div class="cc' + (cls ? ' ' + cls : '') + '"><div class="l">' + l + '</div><div class="v">' + v + '</div>' + (s ? '<div class="s">' + s + '</div>' : '') + '</div>';
+  function renderConsolidado(r) {
+    const am = sumDaily(ST.META, r), ag = sumDaily(ST.GOOG, r), ob = obAgg(r, null);
+    const spend = am.spend + ag.spend, impr = am.impr + ag.impr, clicks = am.clicks + ag.clicks, lpv = am.lpv + ag.lpv, chk = am.checkout + ag.checkout, sales = am.sales + ag.sales, rev = am.rev + ag.rev;
+    const fatTot = rev + ob.rev, conv = dv(sales, clicks), ar = '<div class="cons-arw">›</div>';
+    $('cons-fun').innerHTML = ccard('Impressões', int(impr), 'CPM ' + brl(dv(spend, impr) * 1000)) + ar + ccard('Cliques', int(clicks), 'CTR ' + pct(dv(clicks, impr) * 100)) + ar +
+      ccard('View LP', int(lpv), 'só Meta') + ar + ccard('Checkouts', int(chk), 'só Meta') + ar + ccard('Vendas', int(sales), 'conv. ' + pct(conv * 100), 'goal');
+    $('cons-res').innerHTML = ccard('Investimento total', brl0(spend), 'c/ imposto (Meta)') + ccard('Faturamento', brl0(fatTot), 'MPI + order bump + upsell') +
+      ccard('ROAS', rf(dv(fatTot, spend)), 'c/ order bump + upsell', 'goal') + ccard('CAC', brl0(dv(spend, sales)), 'custo por venda') +
+      ccard('Ticket médio', brl(dv(rev, sales)), 'líquido (MPI)') + ccard('Taxa de conversão', pct(conv * 100), 'venda ÷ clique');
+  }
+
+  /* ------------------------------------------------------------------
+     Otimização Micro (tendência de alta/queda)
+  ------------------------------------------------------------------ */
+  const selKey = (c, s, a) => (c || '') + '\u0001' + (s || '') + '\u0001' + (a || '');
+  function microMatch(x) { const m = ST.micro.sel; if (m.c == null) return true; if (x.campaign !== m.c) return false; if (m.s != null && x.adset !== m.s) return false; if (m.a != null && x.ad !== m.a) return false; return true; }
+  function bucket(rows) {
+    const bd = {}; rows.forEach(x => { const o = bd[x.date] || (bd[x.date] = { spend: 0, rev: 0, sales: 0 }); o.spend += x.spend; o.rev += x.rev; o.sales += x.sales; });
+    const days = Object.keys(bd).sort(); if (!days.length) return [];
+    if (daysBetween(days[0], days[days.length - 1]) + 1 <= 56) return days.map(d => ({ date: d, label: ddmm(d), spend: bd[d].spend, rev: bd[d].rev, sales: bd[d].sales }));
+    const bk = {}; days.forEach(d => { const wi = Math.floor(daysBetween(days[0], d) / 7), o = bk[wi] || (bk[wi] = { first: d, spend: 0, rev: 0, sales: 0 }); o.spend += bd[d].spend; o.rev += bd[d].rev; o.sales += bd[d].sales; });
+    return Object.keys(bk).map(Number).sort((a, b) => a - b).map(k => ({ date: bk[k].first, label: ddmm(bk[k].first), spend: bk[k].spend, rev: bk[k].rev, sales: bk[k].sales }));
+  }
+  function seriesSum(ser, m) { let sp = 0, rv = 0, sl = 0; ser.forEach(b => { sp += b.spend; rv += b.rev; sl += b.sales; }); return m === 'spend' ? sp : m === 'rev' ? rv : m === 'sales' ? sl : dv(rv, sp); }
+  function trendPct(ser, m) { if (ser.length < 2) return null; const mid = ser.length >> 1, a = seriesSum(ser.slice(0, mid), m), b = seriesSum(ser.slice(mid), m); if (!a || !isFinite(a)) return null; return (b - a) / Math.abs(a) * 100; }
+  function badge(p, dir) {
+    if (p == null) return '<span class="t-na">—</span>';
+    const v = NF0.format(Math.round(Math.abs(p))) + '%';
+    if (Math.abs(p) < 8) return '<span class="t-eq">➡ ' + v + '</span>';
+    const up = p > 0; if (dir === 'neutral') return '<span class="t-neu">' + (up ? '▲' : '▼') + ' ' + v + '</span>';
+    return '<span class="' + ((dir === 'high' ? up : !up) ? 't-up' : 't-down') + '">' + (up ? '▲' : '▼') + ' ' + v + '</span>';
+  }
+  function rowTrend(rows, c, s, a) {
+    const bd = {}; rows.forEach(x => { if (x.date === ST.maxDate || x.campaign !== c || (s != null && x.adset !== s) || (a != null && x.ad !== a)) return; const o = bd[x.date] || (bd[x.date] = { spend: 0, rev: 0 }); o.spend += x.spend; o.rev += x.rev; });
+    const days = Object.keys(bd).sort(); if (days.length < 4) return '<span class="t-na">·</span>';
+    const mid = days.length >> 1, ag = ds => { let sp = 0, rv = 0; ds.forEach(d => { sp += bd[d].spend; rv += bd[d].rev; }); return dv(rv, sp); };
+    const x0 = ag(days.slice(0, mid)), x1 = ag(days.slice(mid)); if (x0 === 0) return '<span class="t-na">·</span>';
+    return badge((x1 - x0) / Math.abs(x0) * 100, 'high');
+  }
+  function renderMicro(r) {
+    const host = $('micro-tree'); if (!host) return;
+    const M = ST.micro, rows = ST.META.grain.concat(ST.GOOG.grain).filter(x => inR(x.date, r));
+    const ops = obPerSale(r, null, 'ob'), ups = obPerSale(r, null, 'up'), camps = buildTree(rows);
+    const byRev = obj => Object.keys(obj).sort((a, b) => obj[b].rev - obj[a].rev);
+    const sk = selKey(M.sel.c, M.sel.s, M.sel.a);
+    const rowHTML = (n, lvl, c, s, a, kids) => { const key = selKey(c, s, a), z = dv(n.rev, n.spend), zo = dv(n.rev + n.sales * ops, n.spend), zu = dv(n.rev + n.sales * (ops + ups), n.spend);
+      return '<tr class="lv' + lvl + (kids ? ' par' : '') + (sk === key ? ' sel' : '') + '" data-key="' + esc(key) + '" data-c="' + encodeURIComponent(c) + '" data-s="' + encodeURIComponent(s || '') + '" data-a="' + encodeURIComponent(a || '') + '" data-lvl="' + lvl + '">' +
+        '<td><span title="' + esc(n.full || n.name) + '"><span class="car' + (kids ? (M.exp[key] ? ' open' : '') : ' leaf') + '">' + (kids ? '▶' : '•') + '</span> ' + esc(n.name) + '</span></td>' +
+        '<td>' + brl0(n.spend) + '</td><td>' + int(n.sales) + '</td><td>' + (n.spend > 0 ? pillR(z) : '—') + '</td><td>' + (n.spend > 0 ? pillR(zo) : '—') + '</td><td>' + (n.spend > 0 ? pillR(zu) : '—') + '</td><td>' + rowTrend(rows, c, s, a) + '</td></tr>'; };
+    const out = [];
+    byRev(camps).forEach(ck => { const c = camps[ck]; out.push(rowHTML(c, 0, ck, null, null, Object.keys(c.kids).length > 0));
+      if (M.exp[selKey(ck, null, null)]) byRev(c.kids).forEach(sk2 => { const sn = c.kids[sk2]; out.push(rowHTML(sn, 1, ck, sk2, null, Object.keys(sn.kids).length > 0));
+        if (M.exp[selKey(ck, sk2, null)]) byRev(sn.kids).forEach(ak => out.push(rowHTML(sn.kids[ak], 2, ck, sk2, ak, false))); }); });
+    if (!out.length) out.push('<tr><td colspan="7" class="empty">Sem dados no período.</td></tr>');
+    host.innerHTML = '<thead><tr><th>Campanha › Conjunto › Anúncio</th><th>Gasto</th><th>Vendas</th><th>ROAS</th><th>ROAS c/OB</th><th>ROAS c/OB+Up</th><th>Tendência (ROAS)</th></tr></thead><tbody>' + out.join('') + '</tbody>';
+    const all = rows.filter(microMatch); let forChart = all.filter(x => x.date !== ST.maxDate); if (!forChart.length) forChart = all;
+    const ser = bucket(forChart), rp = trendPct(ser, 'roas');
+    const lb = M.sel.c == null ? { t: 'Todas as campanhas', s: 'conta inteira · Meta + Google' } : M.sel.a != null ? { t: pretty(M.sel.a), s: 'anúncio · ' + pretty(M.sel.c) } : M.sel.s != null ? { t: pretty(M.sel.s), s: 'conjunto · ' + pretty(M.sel.c) } : { t: pretty(M.sel.c), s: 'campanha' };
+    const bdg = ser.length < 2 || rp == null ? '' : '<span class="badge ' + (Math.abs(rp) < 8 ? 'flat' : rp > 0 ? 'up' : 'down') + '">' + (Math.abs(rp) < 8 ? '➡ Estável' : rp > 0 ? '📈 Em ALTA' : '📉 Em QUEDA') + '</span>';
+    $('micro-head').innerHTML = '<div><div class="nm">' + esc(lb.t) + '</div><div class="sb">' + esc(lb.s) + '</div></div>' + bdg + (M.sel.c != null ? '<button class="mreset" id="micro-reset" type="button">‹ conta inteira</button>' : '');
+    const mt = (l, v, p, dir) => '<div class="mt"><div class="l">' + l + '</div><div class="v">' + v + '</div><div class="t">' + badge(p, dir) + '</div></div>';
+    $('micro-tiles').innerHTML = mt('Investimento', brl0(seriesSum(ser, 'spend')), trendPct(ser, 'spend'), 'neutral') + mt('Faturamento', brl0(seriesSum(ser, 'rev')), trendPct(ser, 'rev'), 'high') +
+      mt('Vendas', int(seriesSum(ser, 'sales')), trendPct(ser, 'sales'), 'high') + mt('ROAS', rf(seriesSum(ser, 'roas')), rp, 'high');
+    chartSpendRev($('micro-chart'), ser);
+    host.querySelectorAll('tbody tr[data-lvl]').forEach(tr0 => tr0.addEventListener('click', e => {
+      const lvl = +tr0.getAttribute('data-lvl'), key = tr0.getAttribute('data-key');
+      if (e.target.closest && e.target.closest('.car')) { if (tr0.classList.contains('par')) { M.exp[key] = !M.exp[key]; renderMicro(curRange()); } return; }
+      const c = decodeURIComponent(tr0.getAttribute('data-c')), s = decodeURIComponent(tr0.getAttribute('data-s') || ''), a = decodeURIComponent(tr0.getAttribute('data-a') || '');
+      M.sel = { c, s: lvl >= 1 ? s : null, a: lvl >= 2 ? a : null };
+      if (tr0.classList.contains('par')) M.exp[key] = true;
+      renderMicro(curRange());
+    }));
+    const rs = $('micro-reset'); if (rs) rs.addEventListener('click', () => { M.sel = { c: null, s: null, a: null }; renderMicro(curRange()); });
+  }
+
+  /* ------------------------------------------------------------------
+     Otimização V2 (100% filtrável)
+  ------------------------------------------------------------------ */
+  const V2PAL = ['#5fe3b0', '#e8b64a', '#5b9dff', '#f2637e', '#a99bf7', '#f4a93b', '#34d399', '#67e8f9', '#fb923c', '#c084fc'];
+  const V2LM = [['roas', 'ROAS'], ['sales', 'Vendas'], ['rev', 'Faturamento']];
+  let V2OPS = 0, V2UPS = 0;
+  const v2Val = d => { if (!(d.spend > 0)) return null; const m = ST.v2.lm; return m === 'sales' ? d.sales : m === 'rev' ? d.rev : d.rev / d.spend; };
+  const v2Fmt = v => { if (v == null) return '—'; const m = ST.v2.lm; return m === 'sales' ? int(v) : m === 'rev' ? brl0(v) : rf(v); };
+  const v2Axis = v => { const m = ST.v2.lm; return m === 'sales' ? int(Math.round(v)) : m === 'rev' ? brl0(v) : one(v); };
+  const v2Label = () => (ST.v2.lm === 'sales' ? 'Vendas' : ST.v2.lm === 'rev' ? 'Faturamento' : 'ROAS');
+  // hook rate = reproduções de vídeo de 3 s ÷ impressões (só onde há dado de vídeo; sem reprodução = criativo sem vídeo)
+  const hookOf = (vv, imv) => (imv > 0 && vv > 0 ? vv / imv * 100 : null);
+  function v2Metrics(n) { return adMetrics(n, V2OPS, V2UPS); }
+  function adMetrics(n, ops, ups) {
+    const V2OPS = ops, V2UPS = ups;
+    return { spend: n.spend, sales: n.sales, rev: n.rev, hook: hookOf(n.vv, n.imv),
+      cpm: n.impr > 0 ? n.spend / n.impr * 1000 : null, ctr: n.impr > 0 ? n.clicks / n.impr * 100 : null, cpc: n.clicks > 0 ? n.spend / n.clicks : null,
+      connect: n.lpv > 0 && n.clicks > 0 ? n.lpv / n.clicks * 100 : null, txchk: n.lpv > 0 ? n.checkout / n.lpv * 100 : null, txcpr: n.checkout > 0 ? n.sales / n.checkout * 100 : null,
+      cpl: n.lpv > 0 && n.spendLp > 0 ? n.spendLp / n.lpv : null, cpchk: n.checkout > 0 && n.spendLp > 0 ? n.spendLp / n.checkout : null,
+      convPag: n.clicks > 0 ? n.sales / n.clicks * 100 : null, cac: n.sales > 0 && n.spend > 0 ? n.spend / n.sales : null, ticket: n.sales > 0 ? n.rev / n.sales : null,
+      roas: n.spend > 0 ? n.rev / n.spend : null, roasob: n.spend > 0 ? (n.rev + n.sales * V2OPS) / n.spend : null, roasobup: n.spend > 0 ? (n.rev + n.sales * (V2OPS + V2UPS)) / n.spend : null };
+  }
+  function v2Group(rows, lvl) {
+    const g = {};
+    rows.forEach(x => { const key = lvl === 0 ? x.campaign : lvl === 1 ? x.campaign + '\u0001' + x.adset : x.campaign + '\u0001' + x.adset + '\u0001' + x.ad;
+      let o = g[key]; if (!o) { o = g[key] = node(pretty(lvl === 0 ? x.campaign : lvl === 1 ? x.adset : x.ad), key); o.key = key; o.c = x.campaign; o.s = x.adset; o.a = x.ad; o.rows = []; }
+      add(o, x); o.rows.push(x); });
+    return Object.keys(g).map(k => g[k]).sort((a, b) => b.spend - a.spend);
+  }
+  const v2IsSel = (o, lvl) => { const s = ST.v2.sel; return lvl === 0 ? s.c === o.c : lvl === 1 ? s.c === o.c && s.s === o.s : s.c === o.c && s.s === o.s && s.a === o.a; };
+  function v2Pick(lvl, o) {
+    const s = ST.v2.sel;
+    if (lvl === 0) ST.v2.sel = s.c === o.c ? { c: null, s: null, a: null } : { c: o.c, s: null, a: null };
+    else if (lvl === 1) ST.v2.sel = s.c === o.c && s.s === o.s ? { c: o.c, s: null, a: null } : { c: o.c, s: o.s, a: null };
+    else ST.v2.sel = s.c === o.c && s.s === o.s && s.a === o.a ? { c: o.c, s: o.s, a: null } : { c: o.c, s: o.s, a: o.a };
+    renderV2(curRange());
+  }
+  function v2Kpis(m) {
+    const lucro = m.rev + (m.sales || 0) * (V2OPS + V2UPS) - m.spend;
+    let h = '<div class="hero"><div class="l">Investimento <small>(Meta c/ imposto + Google s/)</small></div><div class="v">' + brl(m.spend) + '</div><div class="f"><span>ROAS <b>' + (m.roas != null ? rf(m.roas) : '—') + '</b></span><span>Vendas <b>' + int(m.sales) + '</b></span></div></div>';
+    h += kcard('', 'CPM', m.cpm != null ? brl(m.cpm) : '—', subRow('CTR', m.ctr != null ? pct(m.ctr) : '—') + subRow('CPC', m.cpc != null ? brl(m.cpc) : '—'));
+    h += kcard('', 'Conv. página <small>(clique→venda)</small>', m.convPag != null ? pct(m.convPag) : '—', subRow('Connect <small>(LPV/clique)</small>', m.connect != null ? pct(m.connect) : '—') + subRow('Tx checkout <small>(LPV→chk)</small>', m.txchk != null ? pct(m.txchk) : '—'));
+    h += kcard('hl', 'Faturamento', brl0(m.rev), subRow('Ticket médio', m.ticket != null ? brl(m.ticket) : '—') + subRow('Lucro c/ OB+Up', '<span class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</span>'));
+    h += kcard('hl', 'Vendas', int(m.sales), subRow('<b>CAC</b>', m.cac != null ? brl(m.cac) : '—') + subRow('Checkout→venda <small>(Meta)</small>', m.txcpr != null ? pct(m.txcpr) : '—'));
+    const bw = clamp01((m.roas || 0) / 1.5) * 100, bc = m.roas >= 1 ? COL.grn : m.roas >= 0.8 ? COL.gold : COL.bad;
+    h += kcard('gold', 'ROAS', m.roas != null ? rf(m.roas) : '—',
+      subRow('ROAS c/ order bump', '<b style="color:var(--gold2)">' + (m.roasob != null ? rf(m.roasob) : '—') + '</b>') +
+      subRow('ROAS c/ OB + upsell', '<b style="color:var(--gold2)">' + (m.roasobup != null ? rf(m.roasobup) : '—') + '</b>') +
+      subRow('até o break-even (1,00)', m.roas >= 1 ? '✓ lucro' : m.roas != null ? pct(m.roas * 100) + ' do equilíbrio' : '—') +
+      '<div class="mbar"><span style="width:' + bw.toFixed(0) + '%;background:' + bc + '"></span></div>');
+    return h;
+  }
+  const byDate = rows => { const bd = {}; rows.forEach(x => { const o = bd[x.date] || (bd[x.date] = { date: x.date, spend: 0, rev: 0, sales: 0 }); o.spend += x.spend; o.rev += x.rev; o.sales += x.sales; }); return Object.keys(bd).sort().map(d => bd[d]); };
+  function v2Lines(host, groups, lvl) {
+    if (!host) return;
+    const s0 = ST.v2.sel, isRoas = ST.v2.lm === 'roas';
+    let sub = groups;
+    if (lvl === 0 && s0.c != null) sub = groups.filter(g => g.c === s0.c);
+    else if (lvl === 1 && s0.s != null) sub = groups.filter(g => g.c === s0.c && g.s === s0.s);
+    else if (lvl === 2 && s0.a != null) sub = groups.filter(g => g.c === s0.c && g.s === s0.s && g.a === s0.a);
+    const top = sub.slice(0, 8), solo = top.length === 1;
+    top.forEach(g => { g.series = byDate(g.rows); g.map = {}; g.series.forEach(d => { g.map[d.date] = d; }); });
+    const dset = {}; top.forEach(g => g.series.forEach(d => { if (d.spend > 0) dset[d.date] = 1; }));
+    const dates = Object.keys(dset).sort();
+    if (!dates.length) { host.innerHTML = '<div class="empty">Sem dados no período p/ traçar as linhas.</div>'; return; }
+    let maxV = isRoas ? 1 : 0; top.forEach(g => g.series.forEach(d => { const v = v2Val(d); if (v != null && v > maxV) maxV = v; })); if (maxV <= 0) maxV = 1;
+    const W = 820, H = 240, pl = ST.v2.lm === 'rev' ? 56 : 44, pr = 14, pt = 14, pb = 26, pw = W - pl - pr, ph = H - pt - pb, base = pt + ph, n = dates.length;
+    const xf = i => pl + (n > 1 ? pw / (n - 1) * i : pw / 2), yf = v => base - ph * clamp01(v / maxV);
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="' + v2Label() + ' por dia">' + gridLines(W, pl, pr, pt, ph, f => v2Axis(maxV * f), null);
+    if (isRoas && maxV >= 1) { const yb = base - ph * (1 / maxV); s += '<line class="be" x1="' + pl + '" y1="' + f1(yb) + '" x2="' + (W - pr) + '" y2="' + f1(yb) + '"/>'; }
+    top.forEach((g, gi) => { const c = V2PAL[gi % V2PAL.length], pts = [];
+      dates.forEach((dt, i) => { const d = g.map[dt], v = d ? v2Val(d) : null; if (v != null) pts.push([xf(i), yf(v)]); });
+      if (pts.length > 1) s += '<path d="' + pathOf(pts) + '" fill="none" stroke="' + c + '" stroke-width="2" opacity=".92"/>';
+      pts.forEach(p => { s += '<circle cx="' + f1(p[0]) + '" cy="' + f1(p[1]) + '" r="2.1" fill="' + c + '"/>'; }); });
+    xticks(n).forEach(i => { s += '<text class="ax" x="' + f1(xf(i)) + '" y="' + (H - 8) + '" text-anchor="middle">' + ddmm(dates[i]) + '</text>'; });
+    const band = n > 1 ? pw / (n - 1) : pw;
+    dates.forEach((dt, i) => { let x0 = xf(i) - band / 2; if (x0 < pl) x0 = pl; s += '<rect class="hit" data-i="' + i + '" x="' + f1(x0) + '" y="' + pt + '" width="' + f1(band) + '" height="' + ph + '" fill="transparent" pointer-events="all"/>'; });
+    s += '</svg>';
+    const legend = top.map((g, gi) => { const nm = !solo && g.name.length > 36 ? g.name.slice(0, 34) + '…' : g.name;
+      return '<button type="button" class="leg' + (v2IsSel(g, lvl) ? ' on' : '') + '" data-key="' + encodeURIComponent(g.key) + '" title="' + esc(g.name) + '"><span class="dot" style="background:' + V2PAL[gi % V2PAL.length] + '"></span>' + esc(nm) + '</button>'; }).join('');
+    host.innerHTML = '<div class="chart">' + s + '</div><div class="clegend left"><span class="metnote">linha = <b>' + v2Label() + '/dia</b></span>' + legend + '</div>';
+    const byKey = {}; top.forEach(g => { byKey[g.key] = g; });
+    host.querySelectorAll('.leg').forEach(b => b.addEventListener('click', () => { const g = byKey[decodeURIComponent(b.getAttribute('data-key'))]; if (g) v2Pick(lvl, g); }));
+    host.querySelectorAll('.hit').forEach(rc => {
+      rc.addEventListener('mousemove', e => { const dt = dates[+rc.getAttribute('data-i')], items = [];
+        top.forEach((g, gi) => { const d = g.map[dt]; if (d && d.spend > 0) items.push({ nm: g.name, val: v2Val(d), spend: d.spend, roas: d.rev / d.spend, sales: d.sales, rev: d.rev, col: V2PAL[gi % V2PAL.length] }); });
+        items.sort((a, b) => (b.val == null ? -1 : b.val) - (a.val == null ? -1 : a.val));
+        let h = '<div class="d">' + ddmm(dt) + ' · ' + v2Label() + '</div>';
+        if (!items.length) h += '<div class="s">sem gasto nesse dia</div>';
+        else items.forEach(it => { const nm = it.nm.length > 26 ? it.nm.slice(0, 24) + '…' : it.nm; h += tr(esc(nm), it.col, v2Fmt(it.val)) + '<div class="m">gasto ' + brlx(it.spend) + ' · ROAS ' + rf(it.roas) + ' · ' + int(it.sales) + ' vd · fat ' + brl0(it.rev) + '</div>'; });
+        tip(h, e.clientX, e.clientY); });
+      rc.addEventListener('mouseleave', untip); });
+  }
+  const V2COLS = [
+    ['name', null, 'az'], ['spend', 'Gasto', 'hi', (o) => o.spend], ['rev', 'Faturamento', 'hi', (o) => o.rev], ['roas', 'ROAS', 'hi', (o, m) => m.roas],
+    ['roasob', 'ROAS c/OB', 'hi', (o, m) => m.roasob], ['roasobup', 'ROAS c/OB+Up', 'hi', (o, m) => m.roasobup], ['sales', 'Vendas', 'hi', (o) => o.sales],
+    ['cac', 'CAC', 'lo', (o, m) => m.cac], ['cpm', 'CPM', 'lo', (o, m) => m.cpm], ['ctr', 'CTR', 'hi', (o, m) => m.ctr], ['connect', 'Connect', 'hi', (o, m) => m.connect],
+    ['cpl', 'Custo/LP', 'lo', (o, m) => m.cpl], ['convPag', 'Conv. pág.', 'hi', (o, m) => m.convPag], ['cpchk', 'Custo/CHK', 'lo', (o, m) => m.cpchk],
+    ['txchk', 'Tx Chk', 'hi', (o, m) => m.txchk], ['txcpr', 'Tx Compra', 'hi', (o, m) => m.txcpr],
+    ['lucro', 'Lucro c/ OB+Up', 'hi', (o) => o.rev + (o.sales || 0) * (V2OPS + V2UPS) - o.spend]
+  ];
+  function v2Sorted(list, lvl) {
+    const s = ST.v2.sort[lvl], col = V2COLS.find(c => c[0] === s.k); if (!col) return list.slice();
+    const rows = list.map(o => { const m = v2Metrics(o); let v = col[2] === 'az' ? String(o.name || '').toLowerCase() : col[3](o, m); if (typeof v === 'number' && !isFinite(v)) v = null; return { o, v }; });
+    rows.sort((a, b) => {
+      if (a.v == null && b.v == null) return (b.o.spend || 0) - (a.o.spend || 0);
+      if (a.v == null) return 1; if (b.v == null) return -1;
+      let q = col[2] === 'az' ? (a.v < b.v ? -1 : a.v > b.v ? 1 : 0) : col[2] === 'hi' ? b.v - a.v : a.v - b.v;
+      if (s.rev) q = -q;
+      return q !== 0 ? q : (b.o.spend || 0) - (a.o.spend || 0);
+    });
+    return rows.map(x => x.o);
+  }
+  function v2Table(host, title, hint, list, lvl) {
+    if (!host) return;
+    if (!list.length) { host.innerHTML = '<div class="card"><div class="ttl">' + title + '</div><div class="empty">Sem dados no período.</div></div>'; return; }
+    const ss = ST.v2.sort[lvl], shown = v2Sorted(list, lvl).slice(0, 80);
+    const medC = median(shown.map(o => (o.sales > 0 ? o.spend / o.sales : null)).filter(x => x != null));
+    const lvLab = ['Campanha', 'Conjunto / Grupo', 'Anúncio'][lvl];
+    const head = '<thead><tr>' + V2COLS.map(c => { const on = ss.k === c[0], lab = c[0] === 'name' ? lvLab : c[1];
+      return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '" title="clique p/ ordenar (melhor→pior) · de novo p/ inverter">' + lab + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
+    const sortLab = ss.k === 'name' ? 'nome' : (V2COLS.find(c => c[0] === ss.k) || [, ''])[1];
+    const body = shown.map(o => { const m = v2Metrics(o), sel = v2IsSel(o, lvl), lucro = o.rev + (o.sales || 0) * (V2OPS + V2UPS) - o.spend;
+      return '<tr class="' + (sel ? 'sel' : '') + '" data-key="' + encodeURIComponent(o.key) + '"><td><span title="' + esc(o.name) + '">' + (sel ? '● ' : '') + esc(o.name) + '</span></td>' +
+        '<td>' + brlx(o.spend) + '</td><td>' + brl0(o.rev) + '</td><td>' + (m.roas != null ? pillR(m.roas) : '—') + '</td><td>' + (m.roasob != null ? pillR(m.roasob) : '—') + '</td><td>' + (m.roasobup != null ? pillR(m.roasobup) : '—') + '</td>' +
+        '<td>' + int(o.sales) + '</td><td>' + (m.cac != null ? pillC(m.cac, medC) : '—') + '</td><td>' + (m.cpm != null ? brl0(m.cpm) : '—') + '</td><td>' + (m.ctr != null ? pct(m.ctr) : '—') + '</td>' +
+        '<td>' + (m.connect != null ? pct(m.connect) : '—') + '</td><td>' + (m.cpl != null ? brl(m.cpl) : '—') + '</td><td>' + (m.convPag != null ? pct(m.convPag) : '—') + '</td>' +
+        '<td>' + (m.cpchk != null ? brl(m.cpchk) : '—') + '</td><td>' + (m.txchk != null ? pct(m.txchk) : '—') + '</td><td>' + (m.txcpr != null ? pct(m.txcpr) : '—') + '</td>' +
+        '<td class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</td></tr>'; }).join('');
+    const more = list.length > shown.length ? ' <span class="hint">· top ' + shown.length + ' de ' + list.length + ' por ' + sortLab + '</span>' : '';
+    host.innerHTML = '<div class="card"><div class="ttl">' + title + ' <span class="hint">' + hint + '</span>' + more + '</div><div class="scroll"><table class="tbl v2tbl">' + head + '<tbody>' + body + '</tbody></table></div></div>';
+    const byKey = {}; shown.forEach(o => { byKey[o.key] = o; });
+    host.querySelectorAll('tbody tr').forEach(tr0 => tr0.addEventListener('click', () => { const o = byKey[decodeURIComponent(tr0.getAttribute('data-key'))]; if (o) v2Pick(lvl, o); }));
+    host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'), s = ST.v2.sort[lvl]; if (s.k === k) s.rev = !s.rev; else { s.k = k; s.rev = false; } v2Table(host, title, hint, list, lvl); }));
+  }
+  function renderV2(r) {
+    if (!$('v2-wrap')) return;
+    const V = ST.v2, base = ST.META.grain.concat(ST.GOOG.grain).filter(x => isISO(x.date) && inR(x.date, r) && (V.ch === 'geral' || x.channel === V.ch));
+    if (V.sel.c != null && !base.some(x => x.campaign === V.sel.c)) V.sel = { c: null, s: null, a: null };
+    else {
+      if (V.sel.s != null && !base.some(x => x.campaign === V.sel.c && x.adset === V.sel.s)) { V.sel.s = null; V.sel.a = null; }
+      if (V.sel.a != null && !base.some(x => x.campaign === V.sel.c && x.adset === V.sel.s && x.ad === V.sel.a)) V.sel.a = null;
+    }
+    const CH = [['geral', 'Geral'], ['meta', 'Meta'], ['google', 'Google']];
+    const pl = ST.period === 'custom' ? 'Personalizado' : (PRESETS.find(p => p[0] === ST.period) || [, 'Personalizado'])[1];
+    const hasSel = V.sel.c != null || V.sel.s != null || V.sel.a != null;
+    $('v2-filters').innerHTML = '<span class="h">Período <small>(filtro do topo ↑)</small>:</span><span class="v2per">' + pl + '</span>' +
+      '<span class="h sep">Canal:</span>' + CH.map(c => '<button type="button" class="pbtn' + (V.ch === c[0] ? ' on' : '') + '" data-ch="' + c[0] + '">' + c[1] + '</button>').join('') +
+      '<span class="h sep">Linhas:</span>' + V2LM.map(x => '<button type="button" class="pbtn' + (V.lm === x[0] ? ' on' : '') + '" data-lm="' + x[0] + '">' + x[1] + '</button>').join('') +
+      (hasSel ? '<button type="button" class="v2clr" id="v2-clear">✕ limpar filtro</button>' : '');
+    $('v2-filters').querySelectorAll('[data-ch]').forEach(b => b.addEventListener('click', () => { V.ch = b.getAttribute('data-ch'); renderV2(curRange()); }));
+    $('v2-filters').querySelectorAll('[data-lm]').forEach(b => b.addEventListener('click', () => { V.lm = b.getAttribute('data-lm'); renderV2(curRange()); }));
+    if ($('v2-clear')) $('v2-clear').addEventListener('click', () => { V.sel = { c: null, s: null, a: null }; renderV2(curRange()); });
+    const crumbs = ['<button type="button" class="crumb' + (V.sel.c == null ? ' cur' : '') + '" data-lvl="0">📊 Todas as campanhas</button>'];
+    if (V.sel.c != null) crumbs.push('<button type="button" class="crumb' + (V.sel.s == null ? ' cur' : '') + '" data-lvl="1">' + esc(pretty(V.sel.c)) + '</button>');
+    if (V.sel.s != null) crumbs.push('<button type="button" class="crumb' + (V.sel.a == null ? ' cur' : '') + '" data-lvl="2">' + esc(pretty(V.sel.s)) + '</button>');
+    if (V.sel.a != null) crumbs.push('<span class="crumb cur">' + esc(pretty(V.sel.a)) + '</span>');
+    $('v2-crumb').innerHTML = crumbs.join(' <span style="color:var(--muted2)">›</span> ');
+    $('v2-crumb').querySelectorAll('button.crumb').forEach(b => b.addEventListener('click', () => { const l = +b.getAttribute('data-lvl');
+      V.sel = l === 0 ? { c: null, s: null, a: null } : l === 1 ? { c: V.sel.c, s: null, a: null } : { c: V.sel.c, s: V.sel.s, a: null }; renderV2(curRange()); }));
+    const src = V.ch === 'meta' ? 'm' : V.ch === 'google' ? 'g' : null;
+    V2OPS = obPerSale(r, src, 'ob'); V2UPS = obPerSale(r, src, 'up');
+    const scope = base.filter(x => (V.sel.c == null || x.campaign === V.sel.c) && (V.sel.s == null || x.adset === V.sel.s) && (V.sel.a == null || x.ad === V.sel.a));
+    const agg = node('', ''); scope.forEach(x => add(agg, x));
+    $('v2-kpi').innerHTML = v2Kpis(v2Metrics(agg));
+    const days = byDate(scope).map(d => ({ date: d.date, label: ddmm(d.date), spend: d.spend, rev: d.rev, sales: d.sales }));
+    if (days.length) chartSpendRev($('v2-daily'), days); else $('v2-daily').innerHTML = '<div class="empty">Sem dados no período.</div>';
+    const campG = v2Group(base, 0);
+    v2Table($('v2-tc'), 'Campanhas', 'clique numa linha p/ filtrar tudo · clique de novo p/ limpar', campG, 0);
+    v2Lines($('v2-lc'), campG, 0);
+    const conjG = v2Group(V.sel.c != null ? base.filter(x => x.campaign === V.sel.c) : base, 1);
+    v2Table($('v2-ts'), 'Conjuntos / Grupos', V.sel.c != null ? 'da campanha selecionada' : 'todos · selecione uma campanha p/ focar', conjG, 1);
+    v2Lines($('v2-ls'), conjG, 1);
+    const adRows = V.sel.s != null ? base.filter(x => x.campaign === V.sel.c && x.adset === V.sel.s) : V.sel.c != null ? base.filter(x => x.campaign === V.sel.c) : base;
+    const adG = v2Group(adRows, 2);
+    v2Table($('v2-ta'), 'Anúncios', V.sel.s != null ? 'do conjunto selecionado' : V.sel.c != null ? 'da campanha selecionada' : 'todos', adG, 2);
+    v2Lines($('v2-la'), adG, 2);
+    const vd = {}; scope.forEach(x => { const o = vd[x.date] || (vd[x.date] = { date: x.date, spend: 0, rev: 0, sales: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, spendLp: 0 }); ['spend', 'rev', 'sales', 'impr', 'clicks', 'lpv', 'checkout'].forEach(k => { o[k] += x[k]; }); o.spendLp += spendLpOf(x); });
+    const vdRows = Object.keys(vd).map(k => vd[k]), vdOB = {}; vdRows.forEach(x => { vdOB[x.date] = (x.sales || 0) * (V2OPS + V2UPS); });
+    dailyTable($('v2-dt'), vdRows, vdOB, { custos: true });
+  }
+
+  /* ------------------------------------------------------------------
+     Criativos: hook rate dos últimos 7 dias + tabela de anúncios com hook rate
+  ------------------------------------------------------------------ */
+  // o mesmo criativo com nomes levemente diferentes (".mp4", "— Cópia") conta como um só
+  const cleanCreative = name => String(name || '').replace(/[\s=_.,;:—–-]+$/, '').replace(/\s*[—–-]+\s*c[oó]pia(\s*\d+)?\s*$/i, '')
+    .replace(/\.(mp4|mov|m4v|webm|jpe?g|png|gif)\s*$/i, '').replace(/[\s=_.,;:—–-]+$/, '').replace(/\s+/g, ' ').trim();
+  const creativeKey = name => cleanCreative(name).toLowerCase();
+  function hookCls(h, avg) { if (h == null || !(avg > 0)) return 'r-n'; const q = h / avg; return q >= 1.1 ? 'r-g' : q >= 0.9 ? 'r-a' : 'r-r'; }
+  function hookHeat(h, avg) {
+    if (h == null || !(avg > 0)) return '';
+    const q = h / avg - 1, a = (0.10 + 0.42 * clamp01(Math.abs(q) / 0.4)).toFixed(3);
+    return 'background:' + (q >= 0 ? 'rgba(35,194,134,' : 'rgba(242,99,126,') + a + ')';
+  }
+  const pp = v => (v > 0 ? '+' : v < 0 ? '−' : '') + NF1.format(Math.abs(v)) + ' p.p.';
+  function trendPP(v) {
+    if (v == null) return '<span class="t-na">—</span>';
+    if (Math.abs(v) < 0.3) return '<span class="t-eq">➡ ' + pp(v) + '</span>';
+    return '<span class="' + (v > 0 ? 't-up' : 't-down') + '">' + (v > 0 ? '▲ ' : '▼ ') + pp(v) + '</span>';
+  }
+  const MIN_IMP = [[0, 'Todos'], [1000, '1 mil+'], [5000, '5 mil+'], [20000, '20 mil+']];
+  // últimos 7 dias (inclui hoje), por criativo, só Meta
+  function hookWeek() {
+    const end = endRef(), days = []; for (let i = 6; i >= 0; i--) days.push(addDays(end, -i));
+    const w = [days[0], days[6]], map = Object.create(null), dayAcc = {};   // sem protótipo: anúncio chamado "constructor" não colide
+    let accV = 0, accI = 0, accImpr = 0, accSp = 0, accS = 0, accR = 0;
+    days.forEach(d => { dayAcc[d] = { vv: 0, imv: 0 }; });
+    ST.META.grain.forEach(x => {
+      if (!inR(x.date, w)) return;
+      // conta inteira = tudo da Meta na janela, inclusive vendas sem rastreio (que não entram em nenhum criativo)
+      accV += x.vv; accI += x.imv; accImpr += x.impr; accSp += x.spend; accS += x.sales; accR += x.rev;
+      dayAcc[x.date].vv += x.vv; dayAcc[x.date].imv += x.imv;
+      if (!x.ad || x.ad === SEM) return;
+      const k = creativeKey(x.ad); if (!k) return;
+      const o = map[k] || (map[k] = { key: k, names: Object.create(null), camps: Object.create(null), impr: 0, vv: 0, imv: 0, spend: 0, sales: 0, rev: 0, d: {} });
+      o.names[x.ad] = (o.names[x.ad] || 0) + x.impr + 1; o.camps[x.campaign] = 1;
+      o.impr += x.impr; o.vv += x.vv; o.imv += x.imv; o.spend += x.spend; o.sales += x.sales; o.rev += x.rev;
+      const q = o.d[x.date] || (o.d[x.date] = { vv: 0, imv: 0 }); q.vv += x.vv; q.imv += x.imv;
+    });
+    const part = (dmap, ds) => { let v = 0, i = 0; ds.forEach(d => { const q = dmap[d]; if (q) { v += q.vv; i += q.imv; } }); return hookOf(v, i); };
+    const trendOf = dmap => { const a = part(dmap, days.slice(0, 4)), b = part(dmap, days.slice(4)); return a != null && b != null ? b - a : null; };
+    const list = Object.keys(map).map(k => {
+      const o = map[k];
+      o.variants = Object.keys(o.names).sort((a, b) => o.names[b] - o.names[a]);
+      o.name = cleanCreative(o.variants[0]);
+      o.hook = hookOf(o.vv, o.imv); o.trend = trendOf(o.d); o.roas = o.spend > 0 ? o.rev / o.spend : null;
+      o.daily = days.map(d => (o.d[d] ? hookOf(o.d[d].vv, o.d[d].imv) : null));
+      return o;
+    });
+    const acc = { name: 'Conta inteira (média)', hook: hookOf(accV, accI), trend: trendOf(dayAcc), daily: days.map(d => hookOf(dayAcc[d].vv, dayAcc[d].imv)),
+      impr: accImpr, spend: accSp, sales: accS, rev: accR, roas: accSp > 0 ? accR / accSp : null, imv: accI };
+    return { days, list, acc };
+  }
+  function hookSortVal(o, k) {
+    if (k === 'name') return String(o.name || '').toLowerCase();
+    if (/^d[0-6]$/.test(k)) return o.daily[+k[1]];
+    return o[k];
+  }
+  function renderHookWeek() {
+    const C = ST.cri, H = hookWeek(), A = H.acc, today = todayISO();
+    $('cri-vol').innerHTML = '<span class="h">Volume mínimo <small>(impressões em 7 dias)</small>:</span>' +
+      MIN_IMP.map(x => '<button type="button" class="pbtn' + (C.minImp === x[0] ? ' on' : '') + '" data-min="' + x[0] + '">' + x[1] + '</button>').join('');
+    $('cri-vol').querySelectorAll('[data-min]').forEach(b => b.addEventListener('click', () => { C.minImp = +b.getAttribute('data-min'); renderHookWeek(); }));
+    const host = $('cri-hook'), tiles = $('cri-tiles');
+    if (!(A.imv > 0)) {
+      tiles.hidden = true;
+      host.innerHTML = '<div class="empty">Ainda não há reproduções de vídeo de 3 segundos nos últimos 7 dias. Elas vêm da coluna K ("Action Video View (3s)") da aba MPI | META, gravada pelo extrator. Depois que o extrator gravar essa coluna, clique em Atualizar dados.</div>';
+      return;
+    }
+    const vol = H.list.filter(o => o.impr >= C.minImp && o.hook != null);
+    const best = vol.slice().sort((a, b) => b.hook - a.hook)[0];
+    const moves = vol.filter(o => o.trend != null), rise = moves.slice().sort((a, b) => b.trend - a.trend)[0], fall = moves.slice().sort((a, b) => a.trend - b.trend)[0];
+    const tile = (l, v, sub) => '<div class="mt"><div class="l">' + l + '</div><div class="v">' + v + '</div><div class="t">' + sub + '</div></div>';
+    tiles.hidden = false;
+    tiles.innerHTML =
+      tile('Hook rate da conta · 7 dias', A.hook != null ? pct(A.hook) : '—', ddmm(H.days[0]) + ' a ' + ddmm(H.days[6]) + ' · ' + trendPP(A.trend)) +
+      tile('Melhor hook da semana', best ? pct(best.hook) : '—', best ? '<span title="' + esc(best.name) + '">' + esc(best.name) + '</span>' : 'nenhum criativo com esse volume') +
+      tile('Maior alta na semana', rise && rise.trend > 0 ? '<span class="t-up">' + pp(rise.trend) + '</span>' : '—', rise && rise.trend > 0 ? esc(rise.name) : 'nenhum subindo') +
+      tile('Maior queda na semana', fall && fall.trend < 0 ? '<span class="t-down">' + pp(fall.trend) + '</span>' : '—', fall && fall.trend < 0 ? esc(fall.name) : 'nenhum caindo');
+    const ss = C.hsort, rows = H.list.filter(o => o.impr >= C.minImp);
+    rows.sort((a, b) => {
+      const va = hookSortVal(a, ss.k), vb = hookSortVal(b, ss.k);
+      if (va == null && vb == null) return b.impr - a.impr;
+      if (va == null) return 1; if (vb == null) return -1;
+      let q = ss.k === 'name' ? (va < vb ? -1 : va > vb ? 1 : 0) : vb - va;
+      if (ss.rev) q = -q;
+      return q !== 0 ? q : b.impr - a.impr;
+    });
+    const cols = [['name', 'Criativo'], ['hook', 'Hook 7 dias']].concat(H.days.map((d, i) => ['d' + i, d === today ? 'Hoje' : ddmm(d)]))
+      .concat([['trend', 'Tendência'], ['impr', 'Impressões'], ['spend', 'Gasto'], ['sales', 'Vendas'], ['roas', 'ROAS']]);
+    const head = '<thead><tr>' + cols.map(c => { const on = ss.k === c[0];
+      return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '" title="clique p/ ordenar (melhor→pior) · de novo p/ inverter">' + c[1] + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
+    const line = (o, isAcc) => '<td>' + (isAcc ? '<b>' + esc(o.name) + '</b>' : '<span title="' + esc((o.variants || [o.name]).join(' / ') + ' · campanhas: ' + Object.keys(o.camps).join(' | ')) + '">' + esc(o.name) + '</span>') + '</td>' +
+      '<td>' + (o.hook != null ? '<span class="pill ' + (isAcc ? 'r-n' : hookCls(o.hook, A.hook)) + '">' + pct(o.hook) + '</span>' : '—') + '</td>' +
+      o.daily.map((h, i) => '<td><span class="heat hk" style="' + (isAcc ? '' : hookHeat(h, A.daily[i])) + '">' + (h != null ? pct(h) : '—') + '</span></td>').join('') +
+      '<td>' + trendPP(o.trend) + '</td><td>' + int(o.impr) + '</td><td>' + brlx(o.spend) + '</td><td>' + int(o.sales) + '</td><td>' + (o.roas != null ? pillR(o.roas) : '—') + '</td>';
+    const body = rows.length ? rows.map(o => '<tr>' + line(o, false) + '</tr>').join('') : '<tr><td colspan="' + cols.length + '" class="empty">Nenhum criativo com esse volume de impressões nos últimos 7 dias.</td></tr>';
+    host.innerHTML = '<div class="hint-line">' + int(rows.length) + ' criativo' + (rows.length === 1 ? '' : 's') + (C.minImp ? ' com ' + int(C.minImp) + '+ impressões' : '') + ' · ' + int(H.list.filter(o => o.hook != null).length) + ' com vídeo na semana</div>' +
+      '<div class="scroll"><table class="tbl hooktbl">' + head + '<tbody>' + body + '</tbody><tfoot><tr>' + line(A, true) + '</tr></tfoot></table></div>';
+    host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'); if (ss.k === k) ss.rev = !ss.rev; else { ss.k = k; ss.rev = false; } renderHookWeek(); }));
+  }
+  // tabela "Anúncios" da Otimização V2, com o hook rate entre o CTR e o Connect
+  const CRCOLS = [
+    ['name', 'Anúncio', 'az'], ['spend', 'Gasto', 'hi', (o) => o.spend], ['rev', 'Faturamento', 'hi', (o) => o.rev], ['roas', 'ROAS', 'hi', (o, m) => m.roas],
+    ['roasob', 'ROAS c/OB', 'hi', (o, m) => m.roasob], ['roasobup', 'ROAS c/OB+Up', 'hi', (o, m) => m.roasobup], ['sales', 'Vendas', 'hi', (o) => o.sales],
+    ['cac', 'CAC', 'lo', (o, m) => m.cac], ['cpm', 'CPM', 'lo', (o, m) => m.cpm], ['ctr', 'CTR', 'hi', (o, m) => m.ctr], ['hook', 'Hook rate', 'hi', (o, m) => m.hook],
+    ['connect', 'Connect', 'hi', (o, m) => m.connect], ['cpl', 'Custo/LP', 'lo', (o, m) => m.cpl], ['convPag', 'Conv. pág.', 'hi', (o, m) => m.convPag],
+    ['cpchk', 'Custo/CHK', 'lo', (o, m) => m.cpchk], ['txchk', 'Tx Chk', 'hi', (o, m) => m.txchk],
+    ['txcpr', 'Tx Compra', 'hi', (o, m) => m.txcpr], ['lucro', 'Lucro c/ OB+Up', 'hi', (o, m, ops, ups) => o.rev + (o.sales || 0) * (ops + ups) - o.spend]
+  ];
+  function renderCriAds(r) {
+    const C = ST.cri, host = $('cri-ads'); if (!host) return;
+    const CH = [['geral', 'Geral'], ['meta', 'Meta'], ['google', 'Google']];
+    $('cri-ch').innerHTML = '<span class="h">Canal:</span>' + CH.map(c => '<button type="button" class="pbtn' + (C.ch === c[0] ? ' on' : '') + '" data-ch="' + c[0] + '">' + c[1] + '</button>').join('');
+    $('cri-ch').querySelectorAll('[data-ch]').forEach(b => b.addEventListener('click', () => { C.ch = b.getAttribute('data-ch'); renderCriAds(curRange()); }));
+    const base = ST.META.grain.concat(ST.GOOG.grain).filter(x => isISO(x.date) && inR(x.date, r) && (C.ch === 'geral' || x.channel === C.ch));
+    const src = C.ch === 'meta' ? 'm' : C.ch === 'google' ? 'g' : null, ops = obPerSale(r, src, 'ob'), ups = obPerSale(r, src, 'up');
+    let accV = 0, accI = 0; base.forEach(x => { accV += x.vv; accI += x.imv; });
+    const accHook = hookOf(accV, accI), list = v2Group(base, 2);
+    if (!list.length) { host.innerHTML = '<div class="empty">Sem dados no período.</div>'; $('cri-ads-more').innerHTML = ''; return; }
+    const ss = C.sort, col = CRCOLS.find(c => c[0] === ss.k) || CRCOLS[1];
+    const rows = list.map(o => { const m = adMetrics(o, ops, ups); let v = col[2] === 'az' ? String(o.name || '').toLowerCase() : col[3](o, m, ops, ups); if (typeof v === 'number' && !isFinite(v)) v = null; return { o, m, v }; });
+    rows.sort((a, b) => {
+      if (a.v == null && b.v == null) return (b.o.spend || 0) - (a.o.spend || 0);
+      if (a.v == null) return 1; if (b.v == null) return -1;
+      let q = col[2] === 'az' ? (a.v < b.v ? -1 : a.v > b.v ? 1 : 0) : col[2] === 'hi' ? b.v - a.v : a.v - b.v;
+      if (ss.rev) q = -q;
+      return q !== 0 ? q : (b.o.spend || 0) - (a.o.spend || 0);
+    });
+    const shown = rows.slice(0, 80);
+    const medC = median(shown.map(x => (x.o.sales > 0 ? x.o.spend / x.o.sales : null)).filter(x => x != null));
+    const head = '<thead><tr>' + CRCOLS.map(c => { const on = ss.k === c[0];
+      return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '" title="clique p/ ordenar (melhor→pior) · de novo p/ inverter">' + c[1] + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
+    const body = shown.map(x => { const o = x.o, m = x.m, lucro = o.rev + (o.sales || 0) * (ops + ups) - o.spend;
+      return '<tr><td><span title="' + esc(o.name + ' · ' + pretty(o.c) + ' › ' + pretty(o.s)) + '">' + esc(o.name) + '</span></td>' +
+        '<td>' + brlx(o.spend) + '</td><td>' + brl0(o.rev) + '</td><td>' + (m.roas != null ? pillR(m.roas) : '—') + '</td><td>' + (m.roasob != null ? pillR(m.roasob) : '—') + '</td><td>' + (m.roasobup != null ? pillR(m.roasobup) : '—') + '</td>' +
+        '<td>' + int(o.sales) + '</td><td>' + (m.cac != null ? pillC(m.cac, medC) : '—') + '</td><td>' + (m.cpm != null ? brl0(m.cpm) : '—') + '</td><td>' + (m.ctr != null ? pct(m.ctr) : '—') + '</td>' +
+        '<td>' + (m.hook != null ? '<span class="pill ' + hookCls(m.hook, accHook) + '">' + pct(m.hook) + '</span>' : '—') + '</td>' +
+        '<td>' + (m.connect != null ? pct(m.connect) : '—') + '</td><td>' + (m.cpl != null ? brl(m.cpl) : '—') + '</td><td>' + (m.convPag != null ? pct(m.convPag) : '—') + '</td>' +
+        '<td>' + (m.cpchk != null ? brl(m.cpchk) : '—') + '</td><td>' + (m.txchk != null ? pct(m.txchk) : '—') + '</td><td>' + (m.txcpr != null ? pct(m.txcpr) : '—') + '</td>' +
+        '<td class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</td></tr>'; }).join('');
+    const sortLab = ss.k === 'name' ? 'nome' : col[1];
+    $('cri-ads-more').innerHTML = list.length > shown.length ? '· top ' + shown.length + ' de ' + list.length + ' por ' + sortLab : '· ' + list.length + ' anúncios';
+    host.innerHTML = '<div class="scroll"><table class="tbl crtbl">' + head + '<tbody>' + body + '</tbody></table></div>';
+    host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'); if (ss.k === k) ss.rev = !ss.rev; else { ss.k = k; ss.rev = false; } renderCriAds(curRange()); }));
+  }
+  function renderCriativos(r) { if (!$('cri-hook')) return; renderHookWeek(); renderCriAds(r); }
+
+  /* ------------------------------------------------------------------
+     Histórico por dia da semana e Ciclo do mês
+  ------------------------------------------------------------------ */
+  const WD_ORDER = [1, 2, 3, 4, 5, 6, 0], WD = { 0: 'Domingo', 1: 'Segunda', 2: 'Terça', 3: 'Quarta', 4: 'Quinta', 5: 'Sexta', 6: 'Sábado' }, WDS = { 0: 'Dom', 1: 'Seg', 2: 'Ter', 3: 'Qua', 4: 'Qui', 5: 'Sex', 6: 'Sáb' };
+  const RANK_COL = ['#23c286', '#4dd39a', '#86d979', '#c9d24a', '#f0c043', '#ef9a4a', '#f2637e'];
+  // dias completos (exclui hoje) com ROAS incluindo order bump + upsell
+  function histDays() {
+    const m = {};
+    [ST.META, ST.GOOG].forEach(S => S.daily.forEach(d => { if (!isISO(d.date)) return; const o = m[d.date] || (m[d.date] = { date: d.date, sales: 0, spend: 0, rev: 0 }); o.sales += d.sales || 0; o.spend += d.spend || 0; o.rev += d.rev || 0; }));
+    ST.OB.forEach(x => { if (m[x.d]) m[x.d].rev += x.r || 0; });
+    return Object.keys(m).map(k => m[k]).filter(d => d.date !== ST.maxDate).sort((a, b) => a.date.localeCompare(b.date));
+  }
+  function wdStats(days) {
+    const w = {}; for (let i = 0; i < 7; i++) w[i] = { w: i, n: 0, sales: 0, spend: 0, rev: 0 };
+    days.forEach(d => { const o = w[weekday(d.date)]; o.n++; o.sales += d.sales; o.spend += d.spend; o.rev += d.rev; });
+    for (let j = 0; j < 7; j++) { const o = w[j]; o.vd = o.n ? o.sales / o.n : 0; o.roas = dv(o.rev, o.spend); o.cac = o.sales ? dv(o.spend, o.sales) : 0; }
+    return w;
+  }
+  const rankVol = st => [0, 1, 2, 3, 4, 5, 6].sort((a, b) => st[b].vd - st[a].vd);
+  function rankBars(st, order, cmp) {
+    const mx = Math.max(1, ...order.map(w => st[w].vd));
+    return order.map((w, i) => { const o = st[w], medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : (i + 1) + 'º';
+      let mv = ''; if (cmp) { const d = cmp.indexOf(w) - i; mv = d > 0 ? ' <span class="mv-up">▲' + d + '</span>' : d < 0 ? ' <span class="mv-down">▼' + (-d) + '</span>' : ' <span class="mv-eq">=</span>'; }
+      return '<div class="hbr"><span class="rk">' + medal + '</span><span class="nm">' + WD[w] + mv + '</span><span class="bar"><span style="width:' + Math.max(6, o.vd / mx * 100).toFixed(0) + '%;background:' + RANK_COL[i] + '"></span></span><span class="v">' + one(o.vd) + '<small>/dia</small></span><span class="ro">ROAS ' + rf(o.roas) + '</span></div>'; }).join('');
+  }
+  function histHeat(days) {
+    const months = [], wm = {};
+    days.forEach(d => { const mo = d.date.slice(0, 7); if (months.indexOf(mo) < 0) months.push(mo); const k = weekday(d.date) + '|' + mo, o = wm[k] || (wm[k] = { s: 0, n: 0 }); o.s += d.sales; o.n++; });
+    months.sort(); let mx = 1; Object.keys(wm).forEach(k => { const a = wm[k].s / wm[k].n; if (a > mx) mx = a; });
+    return '<table class="heatmap"><tr><th>Dia</th>' + months.map(mo => '<th>' + monthShort(mo) + '</th>').join('') + '</tr>' +
+      WD_ORDER.map(w => '<tr><td class="rowh">' + WDS[w] + '</td>' + months.map(mo => { const o = wm[w + '|' + mo]; if (!o) return '<td class="c na">·</td>'; const a = o.s / o.n;
+        return '<td class="c" style="background:rgba(35,194,134,' + (0.06 + 0.6 * clamp01(a / mx)).toFixed(3) + ')">' + NF0.format(Math.round(a)) + '</td>'; }).join('') + '</tr>').join('') + '</table>';
+  }
+  function renderHistorico() {
+    const all = histDays(); if (!$('hist-verdict')) return;
+    $('hist-win').querySelectorAll('[data-w]').forEach(b => b.classList.toggle('on', +b.getAttribute('data-w') === ST.histWeeks));
+    if (all.length < 7) { $('hist-verdict').innerHTML = '<div class="empty">Ainda sem histórico suficiente.</div>'; return; }
+    const last = all[all.length - 1].date, start = addDays(last, -(ST.histWeeks * 7 - 1)), rec = all.filter(d => d.date >= start);
+    const sA = wdStats(all), sR = wdStats(rec), kA = rankVol(sA), kR = rankVol(sR), cR = kR[0], cA = kA[0], wR = kR[6], changed = cR !== cA;
+    $('hist-verdict').innerHTML = '<div class="verdict3 hist">' +
+      '<div class="vb champ"><div class="l">🏆 Melhor dia agora</div><div class="big">' + WD[cR] + '</div><div class="s"><b>' + one(sR[cR].vd) + '</b> vendas/dia · ROAS <b>' + rf(sR[cR].roas) + '</b> · CAC ' + brl0(sR[cR].cac) + '</div></div>' +
+      '<div class="vb ' + (changed ? 'warn' : 'ok') + '"><div class="l">' + (changed ? '⚠️ O padrão mudou!' : '✓ Padrão consistente') + '</div><div class="msg">' + (changed
+        ? 'O melhor dia no histórico geral é <b>' + WD[cA] + '</b>, mas nas últimas <b>' + ST.histWeeks + ' semanas</b> quem lidera é <b>' + WD[cR] + '</b>. Vale mover orçamento pro novo campeão.'
+        : '<b>' + WD[cR] + '</b> lidera tanto nas últimas ' + ST.histWeeks + ' semanas quanto no histórico geral. Segue firme como melhor dia.') + '</div></div>' +
+      '<div class="vb bad"><div class="l">🔻 Pior dia agora</div><div class="big sm">' + WD[wR] + '</div><div class="s"><b>' + one(sR[wR].vd) + '</b> vendas/dia · ROAS ' + rf(sR[wR].roas) + '</div></div></div>';
+    $('hist-reclbl').textContent = 'últimas ' + ST.histWeeks + ' semanas · ' + rec.length + ' dias';
+    $('hist-rec').innerHTML = rankBars(sR, kR, kA);
+    $('hist-all').innerHTML = rankBars(sA, kA, null);
+    $('hist-heat').innerHTML = histHeat(all);
+    const rk = kR[0];
+    $('hist-table').innerHTML = '<thead><tr><th>Dia da semana</th><th>Vnd/dia (rec.)</th><th>ROAS (rec.)</th><th>CAC (rec.)</th><th>Vnd/dia (hist.)</th><th>ROAS (hist.)</th><th>CAC (hist.)</th></tr></thead><tbody>' +
+      WD_ORDER.map(w => { const r0 = sR[w], a0 = sA[w]; return '<tr' + (w === rk ? ' class="champ-row"' : '') + '><td>' + WD[w] + (w === rk ? ' 🥇' : '') + '</td><td>' + one(r0.vd) + '</td><td>' + rf(r0.roas) + '</td><td>' + (r0.cac ? brl0(r0.cac) : '—') + '</td><td>' + one(a0.vd) + '</td><td>' + rf(a0.roas) + '</td><td>' + (a0.cac ? brl0(a0.cac) : '—') + '</td></tr>'; }).join('') + '</tbody>';
+  }
+  function domStats() {
+    const days = histDays(), byDom = {}, bmd = {}, months = [];
+    for (let d = 1; d <= 31; d++) byDom[d] = { dom: d, n: 0, spend: 0, rev: 0, sales: 0 };
+    days.forEach(x => { const dom = +x.date.slice(8, 10), mo = x.date.slice(0, 7), o = byDom[dom]; o.n++; o.spend += x.spend; o.rev += x.rev; o.sales += x.sales;
+      if (months.indexOf(mo) < 0) months.push(mo); const k = mo + '|' + dom, mm = bmd[k] || (bmd[k] = { spend: 0, rev: 0, sales: 0 }); mm.spend += x.spend; mm.rev += x.rev; mm.sales += x.sales; });
+    for (let d = 1; d <= 31; d++) { const o = byDom[d]; o.roas = dv(o.rev, o.spend); o.vd = o.n ? o.sales / o.n : 0; o.inv = o.n ? o.spend / o.n : 0; }
+    months.sort();
+    return { byDom, months, bmd };
+  }
+  function phase(byDom, a, b) { let sp = 0, rv = 0, sl = 0, nd = 0; for (let d = a; d <= b; d++) { const o = byDom[d]; sp += o.spend; rv += o.rev; sl += o.sales; nd += o.n; } return { roas: dv(rv, sp), vd: nd ? sl / nd : 0, cac: sl ? dv(sp, sl) : 0, inv: nd ? sp / nd : 0 }; }
+  function declineDay(byDom) {
+    const base = phase(byDom, 1, 20).roas;
+    for (let d = 21; d <= 31; d++) { const o = byDom[d]; if (o.n >= 2 && o.roas > 0 && o.roas < base * 0.9) return { day: d, base }; }
+    for (let d = 16; d <= 31; d++) { const o = byDom[d]; if (o.n >= 2 && o.roas > 0 && o.roas < base * 0.9) return { day: d, base }; }
+    return { day: null, base };
+  }
+  function roasHeat(z) { if (z == null || !isFinite(z)) return ''; return z >= 0.8 ? 'background:rgba(35,194,134,' + (0.12 + 0.55 * clamp01((z - 0.8) / 0.5)).toFixed(3) + ')' : 'background:rgba(242,99,126,' + (0.12 + 0.55 * clamp01((0.8 - z) / 0.45)).toFixed(3) + ')'; }
+  function cicloChart(host, ser, dec, base) {
+    if (ser.length < 3) { host.innerHTML = '<div class="empty">Histórico insuficiente.</div>'; return; }
+    const W = 840, H = 270, pl = 44, pr = 46, pt = 14, pb = 26, pw = W - pl - pr, ph = H - pt - pb, bs = pt + ph;
+    const maxV = Math.max(1, ...ser.map(o => o.vd)), maxR = Math.max(base, 1, ...ser.map(o => o.roas));
+    const n = ser.length, gw = pw / n, bw = Math.max(3, Math.min(15, gw * 0.5)), x = i => pl + gw * i + gw / 2;
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="ROAS e vendas por dia do mês">' + gridLines(W, pl, pr, pt, ph, f => Math.round(maxV * f), f => one(maxR * f));
+    const yb = bs - ph * clamp01(base / maxR);
+    s += '<line x1="' + pl + '" y1="' + f1(yb) + '" x2="' + (W - pr) + '" y2="' + f1(yb) + '" stroke="rgba(35,194,134,.45)" stroke-dasharray="4 3"/><text class="lbl-g" x="' + (pl + 3) + '" y="' + f1(yb - 4) + '">média dias 1-20: ' + rf(base) + '</text>';
+    ser.forEach((o, i) => { const h = ph * dv(o.vd, maxV); if (o.vd > 0) s += '<rect x="' + f1(x(i) - bw / 2) + '" y="' + f1(bs - h) + '" width="' + f1(bw) + '" height="' + f1(h) + '" rx="1.5" fill="rgba(35,194,134,.28)"/>'; });
+    const pts = ser.map((o, i) => [x(i), bs - ph * clamp01(o.roas / maxR)]);
+    s += '<path d="' + pathOf(pts) + '" fill="none" stroke="' + COL.gold + '" stroke-width="2.4"/>' + pts.map(p => '<circle cx="' + f1(p[0]) + '" cy="' + f1(p[1]) + '" r="2.6" fill="' + COL.gold + '"/>').join('');
+    if (dec) { const di = ser.findIndex(o => o.dom === dec); if (di >= 0) { const xx = x(di); s += '<line x1="' + f1(xx) + '" y1="' + pt + '" x2="' + f1(xx) + '" y2="' + bs + '" stroke="rgba(242,99,126,.7)" stroke-dasharray="3 3" stroke-width="1.5"/><text class="lbl-r" x="' + f1(xx + 4) + '" y="' + (pt + 11) + '">dia ' + dec + ' ↓</text>'; } }
+    ser.forEach((o, i) => { if (o.dom % 5 === 0 || o.dom === 1 || i === n - 1) s += '<text class="ax" x="' + f1(x(i)) + '" y="' + (H - 7) + '" text-anchor="middle">' + o.dom + '</text>'; });
+    s += hitBands(n, pl, gw, pt, ph) + '</svg>';
+    host.innerHTML = '<div class="chart">' + s + '</div>' + legendHTML([{ c: 'rgba(35,194,134,.4)', t: 'Vendas/dia' }, { c: COL.gold, t: 'ROAS médio', line: 1 }], '<span style="color:var(--bad)">tracejado vermelho = começa a cair</span>');
+    bindHits(host, ser, o => '<div class="d">Dia ' + o.dom + ' do mês</div>' + tr('ROAS médio', COL.gold2, rf(o.roas)) + tr('Vendas/dia', COL.grn2, one(o.vd)) + '<div class="s">' + o.n + ' meses · invest/dia ' + brl0(o.inv) + '</div>');
+  }
+  function renderCiclo() {
+    if (!$('ciclo-chart')) return;
+    const st = domStats(), byDom = st.byDom;
+    if (!st.months.length) { $('ciclo-verdict').innerHTML = '<div class="empty">Sem dados.</div>'; return; }
+    const dec = declineDay(byDom), base = dec.base, ser = []; for (let d = 1; d <= 31; d++) if (byDom[d].n > 0) ser.push(byDom[d]);
+    let worst = dec.day || 29, worstR = byDom[worst] ? byDom[worst].roas : 0;
+    for (let d = 21; d <= 31; d++) { const o = byDom[d]; if (o.n >= 3 && o.roas > 0 && o.roas < worstR) { worstR = o.roas; worst = d; } }
+    const ini = phase(byDom, 1, 5), fim = phase(byDom, 26, 31), pre = phase(byDom, 1, 25);
+    const drop = base > 0 ? (base - fim.roas) / base * 100 : 0, vdrop = pre.vd > 0 ? (pre.vd - fim.vd) / pre.vd * 100 : 0;
+    $('ciclo-verdict').innerHTML = '<div class="verdict3">' +
+      '<div class="vb alert"><div class="l">📉 ROAS mais fraco no fim</div><div class="big">dia ' + worst + '</div><div class="s">ROAS <b>' + rf(worstR) + '</b> (o pior do mês) · o fim (26–31) fica só <b>' + NF0.format(Math.round(drop)) + '% abaixo</b> da média — a queda de ROAS é leve</div></div>' +
+      '<div class="vb ok"><div class="l">🔥 Início do mês é o mais forte</div><div class="big">' + rf(ini.roas) + '</div><div class="s">ROAS médio dos dias 1–5 (vs ' + rf(base) + ' de 1-20) · vale concentrar budget no começo</div></div>' +
+      '<div class="vb bad"><div class="l">📊 O que cai mesmo é o VOLUME</div><div class="big">−' + NF0.format(Math.round(vdrop)) + '%</div><div class="s"><b>' + one(fim.vd) + '</b> vendas/dia no fim (26–31) vs <b>' + one(pre.vd) + '</b> no resto · é isso que dá a sensação de "cair no fim"</div></div></div>';
+    cicloChart($('ciclo-chart'), ser, dec.day, base);
+    let hh = '<table class="heatmap dense"><tr><th>Mês</th>'; for (let d = 1; d <= 31; d++) hh += '<th>' + d + '</th>'; hh += '</tr>';
+    hh += st.months.map(mo => { let r0 = '<tr><td class="rowh">' + monthShort(mo) + '</td>'; for (let d = 1; d <= 31; d++) { const mm = st.bmd[mo + '|' + d]; if (!mm || mm.spend <= 0) { r0 += '<td class="c na">·</td>'; continue; } const z = dv(mm.rev, mm.spend); r0 += '<td class="c" style="' + roasHeat(z) + '">' + rf(z) + '</td>'; } return r0 + '</tr>'; }).join('');
+    $('ciclo-heat').innerHTML = hh + '</table>';
+    $('ciclo-table').innerHTML = '<thead><tr><th>Fase do mês</th><th>Vendas/dia</th><th>Investimento/dia</th><th>ROAS</th><th>CAC</th></tr></thead><tbody>' +
+      [['Início (dias 1–10)', 1, 10], ['Meio (dias 11–20)', 11, 20], ['Fim (dias 21–31)', 21, 31]].map(f => { const a = phase(byDom, f[1], f[2]), ini0 = f[1] === 1;
+        return '<tr' + (ini0 ? ' class="champ-row"' : '') + '><td>' + f[0] + (ini0 ? ' 🔥' : '') + '</td><td>' + one(a.vd) + '</td><td>' + brl0(a.inv) + '</td><td>' + pillR(a.roas) + '</td><td>' + (a.cac ? brl0(a.cac) : '—') + '</td></tr>'; }).join('') + '</tbody>';
+  }
+
+  /* ------------------------------------------------------------------
+     Estrutura da página
+  ------------------------------------------------------------------ */
+  const card = (title, hint, inner, cls, id) => '<div class="card' + (cls ? ' ' + cls : '') + '"' + (id ? ' id="' + id + '"' : '') + '><div class="ttl">' + title + (hint ? ' <span class="hint">' + hint + '</span>' : '') + '</div>' + inner + '</div>';
+  const tbl = (id, cls) => '<div class="scroll"><table class="tbl' + (cls ? ' ' + cls : '') + '" id="' + id + '"></table></div>';
+  const LOGO = '<svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="mk" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#12a874"/><stop offset="1" stop-color="#5fe3b0"/></linearGradient></defs>' +
+    '<rect x="5" y="5" width="54" height="54" rx="15" fill="#0d1c16" stroke="url(#mk)" stroke-width="2.5"/><rect x="15" y="36" width="7" height="14" rx="2" fill="url(#mk)" opacity=".55"/><rect x="28" y="28" width="7" height="22" rx="2" fill="url(#mk)" opacity=".75"/><rect x="41" y="20" width="7" height="30" rx="2" fill="url(#mk)"/>' +
+    '<path d="M14 30 L30 19 L40 24 L51 13" fill="none" stroke="#e8b64a" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="51" cy="13" r="3.6" fill="#f6d582"/></svg>';
+  function sourceSection(cfg) {
+    const p = cfg.pfx, taxNote = cfg.taxed ? 'imposto incluso' : 'sem imposto';
+    return '<section class="panel" id="tab-' + cfg.key + '" hidden>' +
+      '<div class="fgrid"><div class="kcol" id="' + p + '-kpi"></div>' + card('Funil de venda', cfg.label + ' · ' + taxNote + ' · seta = vs. período anterior', '<div id="' + p + '-fun"></div>', '', '') + '</div>' +
+      card('🎁 Order Bumps + Upsell — ' + cfg.label, 'faturamento e vendas extras do MPI · order bump + upsell · ' + taxNote, '<div class="obstats" id="' + p + '-obs"></div><div class="obbreak"><div class="obbreak-h">Faturamento por item extra</div><div id="' + p + '-obb"></div></div>', 'obc') +
+      '<div class="g2">' + card('Vendas × Faturamento por dia', '', '<div id="' + p + '-cs"></div>') + card('Investimento × ROAS por dia', 'barras = gasto' + (cfg.taxed ? ' c/ imposto' : '') + ' · linha = ROAS', '<div id="' + p + '-cr"></div>') + '</div>' +
+      card('💡 Insights — acelerar &amp; pausar', 'campanhas e anúncios que puxam ou derrubam o retorno no período', '<div class="ins-grid" id="' + p + '-ins"></div>') +
+      card('Visão diária', cfg.taxed ? 'CAC e ROAS coloridos · Custo/LP (gasto ÷ LPV) e Custo/CHK (gasto ÷ checkout) · Tx Chk (checkout ÷ LPV) e Tx Compra (venda ÷ checkout) do funil VSL' : 'CAC e ROAS coloridos vs. mediana do período · Custo/LP e Custo/CHK ficam com — (o Google não mede LPV nem checkout)', tbl(p + '-daily')) +
+      card('Otimização — Campanha › ' + cfg.mid + ' › Anúncio', 'métricas de funil por criativo (CTR · CPM · CPC · CAC · ROAS) · clique numa <b>campanha</b> p/ abrir os ' + (cfg.mid === 'Grupo' ? 'grupos' : 'conjuntos') + ' e num <b>' + cfg.mid.toLowerCase() + '</b> p/ ver os anúncios · ordene por qualquer coluna',
+        '<div class="tlegend" id="' + p + '-tlegend"></div>' + tbl(p + '-tree', 'tree')) +
+      '</section>';
+  }
+  function shellHTML() {
+    const tabs = TABS.map(t => { const ic = t[2].indexOf('dot:') === 0 ? '<span class="tdot" style="background:' + t[2].slice(4) + '"></span>' : (t[2] ? t[2] + ' ' : '');
+      return '<button type="button" class="tab" data-tab="' + t[0] + '">' + ic + t[1] + '</button>'; }).join('');
+    return '<div class="wrap">' +
+      '<div class="band">Funil de Venda Direta · Produto MPI · Meta &amp; Google Ads</div>' +
+      '<header class="hdr"><div class="brand">' + LOGO + '<div><div class="word"><span class="w1">M</span><span class="w2">PI</span><span class="w3">· Vendas</span></div><div class="tagline">Mapa do Primeiro Investimento · funil de venda direta</div></div></div>' +
+      '<div class="hdr-side"><div class="upd"><span>Atualizado <b id="upd-at">—</b></span><span class="mode" id="upd-mode">● atualização manual</span>' +
+      '<button type="button" class="refresh" id="refresh-btn" title="Lê as planilhas de tráfego e vendas agora e recalcula tudo"><span class="ico">↻</span><span id="refresh-lbl">Atualizar dados</span></button></div>' +
+      '<div class="rbar" id="refresh-bar" hidden><span></span></div><div class="rstatus" id="refresh-status" hidden></div>' +
+      '<div class="periods" id="periods"></div></div></header>' +
+      '<div class="coverage" id="coverage"></div>' +
+      '<div class="funnels"><span class="lab">Funil</span><span class="fnl on">MPI</span><span class="fnl soon" title="O funil MPD entra numa próxima etapa">MPD<small>em breve</small></span></div>' +
+      '<nav class="tabs" id="tabs">' + tabs + '</nav>' +
+      // Visão Geral
+      '<section class="panel" id="tab-geral" hidden><div class="quad" id="geral-quad"></div>' +
+      card('🎯 Meta de Investimento', 'R$ 250 mil/mês · investimento do gerenciador (sem imposto) · mês atual', '<div id="geral-goal"></div>', 'goal', 'geral-goalcard') +
+      card('🎁 Order Bumps, Upsell e Downsell', 'faturamento extra do MPI · order bump (checkout) + upsell e downsell (pós-compra) · no período · imposto no Meta', '<div class="obstats" id="geral-obs"></div><div class="obbreak"><div class="obbreak-h">Faturamento por item extra</div><div id="geral-obb"></div></div>', 'obc') +
+      card('📈 Order Bump, Upsell e Downsell — por dia', 'nº de vendas/dia + conversão diária · OB e upsell = ÷ vendas MPI · downsell = ÷ quem recusou o upsell · no período', '<div class="obstats" id="geral-obus"></div><div id="geral-obuc" style="margin:6px 0 10px"></div>' + tbl('geral-obut'), 'obc') +
+      '<div class="g2">' + card('Meta × Google', 'participação no período', '<div id="geral-split"></div>') + card('Comparativo por origem', 'imposto (+13,85%) só no Meta', tbl('geral-cmp')) + '</div>' +
+      card('Visão Diária', 'Meta + Google · mais recente no topo · ROAS/CAC coloridos · <b>Connect</b> = LPV ÷ clique · <b>Custo/LP</b> = gasto ÷ LPV · <b>Conv. pág.</b> = venda ÷ clique · <b>Custo/CHK</b> = gasto ÷ checkout · <b>Tx Chk</b> = checkout ÷ LPV · <b>Tx Compra</b> = venda ÷ checkout · imposto no Meta · Custo/LP e Custo/CHK só com o gasto da Meta (o Google não mede LPV nem checkout)', tbl('geral-daily')) +
+      '</section>' +
+      // Consolidado
+      '<section class="panel" id="tab-consolidado" hidden><div class="cons-t">Funil consolidado <span>MPI · Meta + Google · no período selecionado</span></div><div class="cons-fun" id="cons-fun"></div><div class="cons-res" id="cons-res"></div></section>' +
+      sourceSection(SRC.meta) + sourceSection(SRC.google) +
+      // V2
+      '<section class="panel" id="tab-v2" hidden><div id="v2-wrap"><div class="v2bar"><div class="v2f" id="v2-filters"></div><div class="crumbs"><span class="lab">Filtro ativo:</span> <span id="v2-crumb"></span></div></div>' +
+      '<div class="fgrid"><div class="kcol" id="v2-kpi"></div><div class="ccol">' + card('Combinação diária', 'barras = investimento (azul) + faturamento (verde) · linha dourada = ROAS · reage 100% ao item filtrado · inclui hoje', '<div id="v2-daily"></div>') + '</div></div>' +
+      '<div id="v2-tc"></div>' + card('Evolução diária · por campanha', 'métrica no seletor <b>Linhas</b> acima (ROAS · Vendas · Faturamento) · top 8 por gasto · clique na legenda p/ filtrar · passe o mouse p/ ver todas as métricas do dia · inclui hoje', '<div id="v2-lc"></div>') +
+      '<div id="v2-ts"></div>' + card('Evolução diária · por conjunto/grupo', 'métrica no seletor <b>Linhas</b> acima · top 8 por gasto · clique na legenda p/ filtrar', '<div id="v2-ls"></div>') +
+      '<div id="v2-ta"></div>' + card('Evolução diária · por anúncio', 'métrica no seletor <b>Linhas</b> acima · top 8 por gasto · clique na legenda p/ filtrar', '<div id="v2-la"></div>') +
+      card('Visão Diária', 'reage ao canal + item selecionado acima · dia a dia · ROAS c/OB estimado (OB ∝ vendas) · Connect/Conv.pág/Tx Chk/Tx Compra do funil · Custo/LP = gasto ÷ LPV e Custo/CHK = gasto ÷ checkout, só com o gasto da Meta', tbl('v2-dt')) + '</div></section>' +
+      // Criativos
+      '<section class="panel" id="tab-criativos" hidden><div class="sec-h"><div class="sec-t">🎬 Performance de criativos <span class="hint">hook rate = reproduções de vídeo de 3 s ÷ impressões × 100 · só Meta (anúncios com vídeo) · média ponderada pelas impressões</span></div></div>' +
+      '<div class="mtiles" id="cri-tiles"></div>' +
+      card('Hook rate por criativo — últimos 7 dias', 'inclui hoje · não depende do período do topo · criativo = anúncio com o mesmo nome em todas as campanhas e conjuntos · cor de cada dia: verde acima e vermelho abaixo do hook da conta naquele dia · tendência = últimos 3 dias vs. 4 anteriores, em pontos percentuais',
+        '<div class="v2f" id="cri-vol" style="margin-bottom:12px"></div><div id="cri-hook"></div>') +
+      card('Anúncios', 'métricas do funil por anúncio (campanha › conjunto › anúncio), como na Otimização V2, com o hook rate entre o CTR e o Connect · reage ao período do topo · hook colorido vs. a média do período · clique num cabeçalho p/ ordenar (melhor→pior) · de novo p/ inverter <span id="cri-ads-more"></span>',
+        '<div class="v2f" id="cri-ch" style="margin-bottom:12px"></div><div id="cri-ads"></div>') + '</section>' +
+      // Micro
+      '<section class="panel" id="tab-micro" hidden><div class="card"><div class="mhead" id="micro-head"></div><div class="mtiles" id="micro-tiles"></div><div id="micro-chart"></div></div>' +
+      card('Filtrar a visão micro — clique numa campanha › conjunto › anúncio', 'o painel acima mostra a tendência (alta/queda) do item selecionado · clique no ▶ p/ abrir os filhos · ▲ verde = subindo, ▼ vermelho = caindo', tbl('micro-tree', 'micro')) + '</section>' +
+      // Ciclo
+      '<section class="panel" id="tab-ciclo" hidden><div class="sec-h"><div class="sec-t">📉 Ciclo do mês — quando o ROAS cai <span class="hint">soma de todos os meses por dia do mês (1→31) · ROAS inclui order bump + upsell · exclui o dia de hoje (parcial)</span></div></div>' +
+      '<div class="card"><div id="ciclo-verdict"></div></div>' +
+      card('ROAS e vendas por dia do mês', 'linha dourada = ROAS médio · barras = vendas/dia · tracejado verde = média dos dias 1-20 · tracejado vermelho = onde começa a cair', '<div id="ciclo-chart"></div>') +
+      card('Consistência mês a mês', 'ROAS por dia do mês em cada mês · verde = alto, vermelho = baixo · veja se o fim do mês esfria todo mês', '<div class="scroll" id="ciclo-heat"></div>') +
+      card('Fases do mês', 'início · meio · fim', tbl('ciclo-table')) + '</section>' +
+      // Histórico
+      '<section class="panel" id="tab-historico" hidden><div class="sec-h"><div class="sec-t">📅 Histórico por dia da semana <span class="hint">vendas = MPI · ROAS inclui order bump + upsell · exclui o dia de hoje (parcial)</span></div>' +
+      '<div class="wbtns" id="hist-win">' + [4, 8, 12].map(w => '<button type="button" class="pbtn" data-w="' + w + '">' + w + ' sem</button>').join('') + '</div></div>' +
+      '<div class="card"><div id="hist-verdict"></div></div>' +
+      '<div class="g2">' + card('🔥 Ranking recente', '<span id="hist-reclbl"></span>', '<div id="hist-rec"></div>') + card('📚 Ranking histórico', 'todo o período · seta = posição vs. histórico', '<div id="hist-all"></div>') + '</div>' +
+      card('Evolução mês a mês', 'vendas/dia por dia da semana · quanto mais verde, mais vende · veja se o padrão muda ao longo do tempo', '<div class="scroll" id="hist-heat"></div>') +
+      card('Detalhe por dia da semana', 'recente (janela escolhida) vs. histórico completo', tbl('hist-table')) + '</section>' +
+      '<footer class="foot" id="foot"></footer></div>';
+  }
+  function renderPeriods() {
+    const r = curRange();
+    $('periods').innerHTML = PRESETS.map(p => '<button type="button" class="pbtn' + (ST.period === p[0] ? ' on' : '') + '" data-k="' + p[0] + '">' + p[1] + '</button>').join('') +
+      '<span class="drange' + (ST.period === 'custom' ? ' on' : '') + '"><label for="dt-de">De</label><input type="date" id="dt-de" min="' + ST.minDate + '" max="' + ST.maxDate + '" value="' + (r[0] || '') + '">' +
+      '<label for="dt-ate">até</label><input type="date" id="dt-ate" min="' + ST.minDate + '" max="' + ST.maxDate + '" value="' + (r[1] || '') + '"></span>';
+    $('periods').querySelectorAll('[data-k]').forEach(b => b.addEventListener('click', () => { ST.period = b.getAttribute('data-k'); ST.custom = null; renderPeriods(); renderAll(); }));
+    const de = $('dt-de'), at = $('dt-ate');
+    // só aplica datas completas e plausíveis; não redesenha os campos (o cursor continua onde está)
+    const onDate = () => {
+      let s = de.value, e = at.value; const y0 = (ST.minDate || '2000').slice(0, 4);
+      if (!isISO(s) || !isISO(e) || s.slice(0, 4) < y0 || e.slice(0, 4) < y0) return;
+      if (s > e) { const t = s; s = e; e = t; }
+      if (s < ST.minDate) s = ST.minDate; if (e > ST.maxDate) e = ST.maxDate;
+      ST.custom = [s, e]; ST.period = 'custom';
+      $('periods').querySelectorAll('[data-k]').forEach(b => b.classList.remove('on'));
+      const dr = $('periods').querySelector('.drange'); if (dr) dr.classList.add('on');
+      renderAll();
+    };
+    de.addEventListener('change', onDate); at.addEventListener('change', onDate);
+  }
+  function renderHeader() {
+    const m = ST.model, tm = ST.META.totals || {}, tg = ST.GOOG.totals || {};
+    $('upd-at').textContent = m.generatedAtBR || '—';
+    const g = ST.GOOG.daily.length ? 'Google ' + ddmm(ST.GOOG.dateMin) + ' → ' + ddmm(ST.GOOG.dateMax) : 'Google: sem dados';
+    $('coverage').innerHTML = 'Funil <b>' + esc(m.product || 'MPI') + '</b> · Meta ' + ddmm(ST.META.dateMin) + ' → ' + ddmm(ST.META.dateMax) + ' · ' + g +
+      ' · <b>' + int((tm.sales || 0) + (tg.sales || 0)) + '</b> vendas atribuídas ao tráfego pago (' + int(tm.sales || 0) + ' Meta · ' + int(tg.sales || 0) + ' Google).';
+    $('foot').innerHTML = 'MPI · dados agregados das planilhas de tráfego e vendas, somente leitura · imposto Meta ×<b>' + String((m.taxMultiplier || 1.1385).toFixed(4)).replace('.', ',') + '</b> incluso no investimento e nas métricas · Google sem imposto · faturamento = valor líquido da venda (após taxas do gateway) · vendas atribuídas por UTM (origem, campanha e criativo) · tráfego do Google: histórico fixo até ' + (ST.GOOG.dateMax ? ddmm(ST.GOOG.dateMax) + '/' + ST.GOOG.dateMax.slice(0, 4) : '—');
+  }
+  function activate(id) {
+    if (!TABS.some(t => t[0] === id)) id = 'geral';
+    ST.tab = id;
+    document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.getAttribute('data-tab') === id));
+    TABS.forEach(t => { const e = $('tab-' + t[0]); if (e) e.hidden = t[0] !== id; });
+  }
+  function renderAll() {
+    const r = curRange(), p = prevOf(r);
+    const safe = (name, fn) => { try { fn(); } catch (e) { console.error('[MPI] falha ao desenhar ' + name, e); } };
+    safe('geral', () => renderGeral(r));
+    safe('meta', () => renderSource(SRC.meta, r, p));
+    safe('google', () => renderSource(SRC.google, r, p));
+    safe('consolidado', () => renderConsolidado(r));
+    safe('micro', () => renderMicro(r));
+    safe('v2', () => renderV2(r));
+    safe('criativos', () => renderCriativos(r));
+  }
+  function renderStatic() {
+    const safe = (name, fn) => { try { fn(); } catch (e) { console.error('[MPI] falha ao desenhar ' + name, e); } };
+    safe('meta-mensal', renderGoal); safe('historico', renderHistorico); safe('ciclo', renderCiclo);
+  }
+  let mounted = false;
+  function mount(host, model) {
+    setModel(model);
+    if (!mounted) {
+      host.innerHTML = shellHTML(); mounted = true;
+      document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => { const id = t.getAttribute('data-tab'); activate(id); try { if (history.replaceState) history.replaceState(null, '', '#' + id); } catch (e) { location.hash = id; } }));
+      addEventListener('hashchange', () => { const k = (location.hash || '').slice(1); if (TABS.some(t => t[0] === k)) activate(k); });
+      $('hist-win').querySelectorAll('[data-w]').forEach(b => b.addEventListener('click', () => { ST.histWeeks = +b.getAttribute('data-w'); renderHistorico(); }));
+      const h = (location.hash || '').slice(1); activate(TABS.some(t => t[0] === h) ? h : 'geral');
+    }
+    renderHeader(); renderPeriods(); renderAll(); renderStatic();
+  }
+  // números-chave de uma aba/período (usado na conferência automática com o dashboard de referência)
+  function snapshotNumbers(period) {
+    const keep = ST.period, keepC = ST.custom;
+    if (period) { if (Array.isArray(period)) { ST.period = 'custom'; ST.custom = period; } else { ST.period = period; ST.custom = null; } }
+    const r = curRange(), am = sumDaily(ST.META, r), ag = sumDaily(ST.GOOG, r), ob = obAgg(r, null);
+    const out = { range: r, meta: am, google: ag, ob: { sales: ob.sales, rev: ob.rev, obS: ob.obS, obR: ob.obR, upS: ob.upS, upR: ob.upR, dsS: ob.dsS, dsR: ob.dsR } };
+    ST.period = keep; ST.custom = keepC;
+    return out;
+  }
+  root.MPIApp = { mount, setModel: m => { mount(document.getElementById('app'), m); }, state: ST, snapshotNumbers, activate, renderAll };
+})(typeof window !== 'undefined' ? window : this);
