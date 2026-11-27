@@ -78,7 +78,8 @@
       grain: (src.grain || []).map(g => ({
         date: g.d, campaign: names[g.c] || '', adset: names[g.s] || '', ad: names[g.a] || '',
         spend: +g.sp || 0, spendRaw: +g.spr || 0, impr: +g.im || 0, clicks: +g.ck || 0, lpv: +g.lp || 0,
-        checkout: +g.chk || 0, sales: +g.vn || 0, rev: +g.rv || 0, gross: +g.gr || 0, vv: +g.vv || 0, imv: +g.vv > 0 ? +g.imv || 0 : 0, channel
+        checkout: +g.chk || 0, sales: +g.vn || 0, rev: +g.rv || 0, gross: +g.gr || 0, vv: +g.vv || 0, imv: +g.vv > 0 ? +g.imv || 0 : 0,
+        up: +g.up || 0, ds: +g.ds || 0, channel     // up/ds = vendas do upsell e do downsell (Lastro) atribuídas pela UTM
       }))
     };
   }
@@ -87,6 +88,7 @@
     ST.META = prepSource(model.meta, 'meta');
     ST.GOOG = prepSource(model.google, 'google');
     ST.OB = ((model.ob && model.ob.daily) || []).slice();
+    ST.upStart = upStart(); ST.dsStart = dsStart();     // 1º dia de cada oferta (base do Tx Up e do Tx DS)
     const ds = [];
     [ST.META, ST.GOOG].forEach(S => S.daily.forEach(d => { if (isISO(d.date)) ds.push(d.date); }));
     ds.sort();
@@ -356,7 +358,8 @@
      Visão diária padronizada (14 colunas, igual em todas as abas)
   ------------------------------------------------------------------ */
   // custos = true acrescenta Custo/LP (depois do Connect) e Custo/CHK (depois da Conv. pág.); base = gasto da Meta (spendLp)
-  function dailyCells(r, ob, maxS, medCac, custos) {
+  // upds = true (Otimização V2) acrescenta Up e DS (depois de Vendas) e Tx Up e Tx DS (depois da Tx Compra)
+  function dailyCells(r, ob, maxS, medCac, custos, upds) {
     const roas = dv(r.rev, r.spend), roasAll = dv(r.rev + (ob || 0), r.spend);
     const cac = r.sales > 0 && r.spend > 0 ? dv(r.spend, r.sales) : null, lucro = r.rev + (ob || 0) - r.spend;
     const a = 0.10 + 0.42 * clamp01(maxS > 0 ? r.spend / maxS : 0);
@@ -365,6 +368,7 @@
       '<td>' + (r.spend > 0 ? pillR(roas) : '—') + '</td>' +
       '<td>' + (r.spend > 0 ? pillR(roasAll) : '—') + '</td>' +
       '<td>' + int(r.sales) + '</td>' +
+      (upds ? '<td>' + int(r.up || 0) + '</td><td>' + int(r.ds || 0) + '</td>' : '') +
       '<td>' + (cac != null ? pillC(cac, medCac) : '—') + '</td>' +
       '<td>' + ((r.impr || 0) > 0 ? brl0(dv(r.spend, r.impr) * 1000) : '—') + '</td>' +
       '<td>' + ((r.impr || 0) > 0 ? pct(dv(r.clicks, r.impr) * 100) : '—') + '</td>' +
@@ -374,22 +378,24 @@
       (custos ? '<td>' + ((r.checkout || 0) > 0 && (r.spendLp || 0) > 0 ? brl(dv(r.spendLp, r.checkout)) : '—') + '</td>' : '') +
       '<td>' + ((r.lpv || 0) > 0 ? pct(dv(r.checkout, r.lpv) * 100) : '—') + '</td>' +
       '<td>' + ((r.checkout || 0) > 0 ? pct(dv(r.sales, r.checkout) * 100) : '—') + '</td>' +
+      (upds ? '<td>' + pctOr(txUpOf(r)) + '</td><td>' + pctOr(txDsOf(r)) + '</td>' : '') +
       '<td class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</td>';
   }
   function dailyTable(host, rows, obByDay, opts) {
     if (!host) return;
     obByDay = obByDay || {};
-    const custos = !!(opts && opts.custos);
+    const custos = !!(opts && opts.custos), upds = !!(opts && opts.upds);
     rows = rows.slice().sort((a, b) => b.date.localeCompare(a.date));
     const maxS = Math.max(1, ...rows.map(r => r.spend || 0));
     const medCac = median(rows.map(r => (r.sales > 0 && r.spend > 0 ? r.spend / r.sales : null)).filter(x => x != null));
-    const head = '<thead><tr><th>Dia</th><th>Investimento</th><th>Faturamento</th><th>ROAS</th><th>ROAS c/OB+Up</th><th>Vendas</th><th>CAC</th><th>CPM</th><th>CTR</th><th>Connect</th>' +
-      (custos ? '<th>Custo/LP</th>' : '') + '<th>Conv. pág.</th>' + (custos ? '<th>Custo/CHK</th>' : '') + '<th>Tx Chk</th><th>Tx Compra</th><th>Lucro c/ OB+Up</th></tr></thead>';
-    let body = rows.map(r => '<tr><td>' + ddmm(r.date) + '</td>' + dailyCells(r, obByDay[r.date] || 0, maxS, medCac, custos) + '</tr>').join('');
-    if (!rows.length) body = '<tr><td colspan="' + (custos ? 16 : 14) + '" class="empty">Sem dados no período.</td></tr>';
-    const t = { spend: 0, rev: 0, sales: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, spendLp: 0 }; let tob = 0;
+    const th = c => '<th title="' + esc(c[4]) + '">' + c[1] + '</th>';
+    const head = '<thead><tr><th>Dia</th><th>Investimento</th><th>Faturamento</th><th>ROAS</th><th>ROAS c/OB+Up</th><th>Vendas</th>' + (upds ? th(COL_UP) + th(COL_DS) : '') + '<th>CAC</th><th>CPM</th><th>CTR</th><th>Connect</th>' +
+      (custos ? '<th>Custo/LP</th>' : '') + '<th>Conv. pág.</th>' + (custos ? '<th>Custo/CHK</th>' : '') + '<th>Tx Chk</th><th>Tx Compra</th>' + (upds ? th(COL_TXUP) + th(COL_TXDS) : '') + '<th>Lucro c/ OB+Up</th></tr></thead>';
+    let body = rows.map(r => '<tr><td>' + ddmm(r.date) + '</td>' + dailyCells(r, obByDay[r.date] || 0, maxS, medCac, custos, upds) + '</tr>').join('');
+    if (!rows.length) body = '<tr><td colspan="' + (14 + (custos ? 2 : 0) + (upds ? 4 : 0)) + '" class="empty">Sem dados no período.</td></tr>';
+    const t = Object.assign({ spend: 0, rev: 0, sales: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, spendLp: 0 }, UPS0()); let tob = 0;
     rows.forEach(r => { Object.keys(t).forEach(k => { t[k] += r[k] || 0; }); tob += obByDay[r.date] || 0; });
-    host.innerHTML = head + '<tbody>' + body + '</tbody><tfoot><tr><td>Total</td>' + dailyCells(t, tob, 0, 0, custos) + '</tr></tfoot>';
+    host.innerHTML = head + '<tbody>' + body + '</tbody><tfoot><tr><td>Total</td>' + dailyCells(t, tob, 0, 0, custos, upds) + '</tr></tfoot>';
   }
 
   /* ------------------------------------------------------------------
@@ -431,10 +437,24 @@
   /* ------------------------------------------------------------------
      Árvore Campanha › Conjunto › Anúncio (abas Meta e Google)
   ------------------------------------------------------------------ */
-  const node = (name, full) => ({ name, full, spend: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, sales: 0, rev: 0, vv: 0, imv: 0, spendLp: 0, kids: {} });
+  const node = (name, full) => ({ name, full, spend: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, sales: 0, rev: 0, vv: 0, imv: 0, spendLp: 0, ...UPS0(), kids: {} });
   // spendLp = gasto de quem mede LPV e checkout (Meta); o Google não tem esses dados e fica fora do Custo/LP e do Custo/CHK
   const spendLpOf = r => (r.spendLp != null ? r.spendLp : r.channel === 'google' ? 0 : r.spend || 0);
-  function add(n, r) { n.spend += r.spend || 0; n.impr += r.impr || 0; n.clicks += r.clicks || 0; n.lpv += r.lpv || 0; n.checkout += r.checkout || 0; n.sales += r.sales || 0; n.rev += r.rev || 0; n.vv += r.vv || 0; n.imv += r.imv || 0; n.spendLp += spendLpOf(r); }
+  function add(n, r) { n.spend += r.spend || 0; n.impr += r.impr || 0; n.clicks += r.clicks || 0; n.lpv += r.lpv || 0; n.checkout += r.checkout || 0; n.sales += r.sales || 0; n.rev += r.rev || 0; n.vv += r.vv || 0; n.imv += r.imv || 0; n.spendLp += spendLpOf(r); addUps(n, r); }
+  // upsell e downsell de um grupo de linhas, com as bases das conversões (mesma regra do funil pós-compra):
+  // Tx Up = upsell ÷ vendas MPI desde o início do upsell · Tx DS = downsell ÷ (vendas MPI − upsell) desde o início do downsell
+  function UPS0() { return { up: 0, ds: 0, upBase: 0, dsMpi: 0, dsUp: 0 }; }
+  function addUps(n, r) {
+    n.up += r.up || 0; n.ds += r.ds || 0;
+    if (ST.upStart && r.date >= ST.upStart) n.upBase += r.sales || 0;
+    if (ST.dsStart && r.date >= ST.dsStart) { n.dsMpi += r.sales || 0; n.dsUp += r.up || 0; }
+  }
+  const txUpOf = n => (n.upBase > 0 ? n.up / n.upBase * 100 : null);
+  const txDsOf = n => { const rec = n.dsMpi - n.dsUp; return rec > 0 ? n.ds / rec * 100 : null; };
+  const pctOr = v => (v != null ? pct(v) : '—');
+  // nota das colunas Up, DS, Tx Up e Tx DS (Otimização V2 e Criativos)
+  const upsNote = () => 'Up e DS = vendas do upsell e do downsell (Lastro), atribuídas pela UTM da venda, como as vendas do MPI. Tx Up = Up ÷ vendas' +
+    (ST.upStart ? ' desde ' + ddmm(ST.upStart) + ' (início do upsell)' : '') + '. Tx DS = DS ÷ (vendas − Up)' + (ST.dsStart ? ' desde ' + ddmm(ST.dsStart) + ' (início do downsell)' : '') + '.';
   function buildTree(rows) {
     const c = {};
     rows.forEach(r => {
@@ -780,6 +800,7 @@
       connect: n.lpv > 0 && n.clicks > 0 ? n.lpv / n.clicks * 100 : null, txchk: n.lpv > 0 ? n.checkout / n.lpv * 100 : null, txcpr: n.checkout > 0 ? n.sales / n.checkout * 100 : null,
       cpl: n.lpv > 0 && n.spendLp > 0 ? n.spendLp / n.lpv : null, cpchk: n.checkout > 0 && n.spendLp > 0 ? n.spendLp / n.checkout : null,
       convPag: n.clicks > 0 ? n.sales / n.clicks * 100 : null, cac: n.sales > 0 && n.spend > 0 ? n.spend / n.sales : null, ticket: n.sales > 0 ? n.rev / n.sales : null,
+      up: n.up || 0, ds: n.ds || 0, txup: txUpOf(n), txds: txDsOf(n),
       roas: n.spend > 0 ? n.rev / n.spend : null, roasob: n.spend > 0 ? (n.rev + n.sales * V2OPS) / n.spend : null, roasobup: n.spend > 0 ? (n.rev + n.sales * (V2OPS + V2UPS)) / n.spend : null };
   }
   function v2Group(rows, lvl) {
@@ -853,12 +874,19 @@
         tip(h, e.clientX, e.clientY); });
       rc.addEventListener('mouseleave', untip); });
   }
+  // colunas de upsell/downsell (as mesmas na Otimização V2 e na tabela Anúncios dos Criativos); 5º item = dica do cabeçalho
+  const COL_UP = ['up', 'Up', 'hi', (o) => o.up, 'vendas do upsell (Lastro) atribuídas pela UTM'];
+  const COL_DS = ['ds', 'DS', 'hi', (o) => o.ds, 'vendas do downsell (Lastro com desconto, para quem recusou o upsell)'];
+  const COL_TXUP = ['txup', 'Tx Up', 'hi', (o, m) => m.txup, 'Up ÷ vendas, desde o início do upsell'];
+  const COL_TXDS = ['txds', 'Tx DS', 'hi', (o, m) => m.txds, 'DS ÷ (vendas − Up), desde o início do downsell'];
+  const thTitle = c => (c[4] ? c[4] + ' · ' : '') + 'clique p/ ordenar (melhor→pior) · de novo p/ inverter';
   const V2COLS = [
     ['name', null, 'az'], ['spend', 'Gasto', 'hi', (o) => o.spend], ['rev', 'Faturamento', 'hi', (o) => o.rev], ['roas', 'ROAS', 'hi', (o, m) => m.roas],
     ['roasob', 'ROAS c/OB', 'hi', (o, m) => m.roasob], ['roasobup', 'ROAS c/OB+Up', 'hi', (o, m) => m.roasobup], ['sales', 'Vendas', 'hi', (o) => o.sales],
+    COL_UP, COL_DS,
     ['cac', 'CAC', 'lo', (o, m) => m.cac], ['cpm', 'CPM', 'lo', (o, m) => m.cpm], ['ctr', 'CTR', 'hi', (o, m) => m.ctr], ['connect', 'Connect', 'hi', (o, m) => m.connect],
     ['cpl', 'Custo/LP', 'lo', (o, m) => m.cpl], ['convPag', 'Conv. pág.', 'hi', (o, m) => m.convPag], ['cpchk', 'Custo/CHK', 'lo', (o, m) => m.cpchk],
-    ['txchk', 'Tx Chk', 'hi', (o, m) => m.txchk], ['txcpr', 'Tx Compra', 'hi', (o, m) => m.txcpr],
+    ['txchk', 'Tx Chk', 'hi', (o, m) => m.txchk], ['txcpr', 'Tx Compra', 'hi', (o, m) => m.txcpr], COL_TXUP, COL_TXDS,
     ['lucro', 'Lucro c/ OB+Up', 'hi', (o) => o.rev + (o.sales || 0) * (V2OPS + V2UPS) - o.spend]
   ];
   function v2Sorted(list, lvl) {
@@ -880,17 +908,20 @@
     const medC = median(shown.map(o => (o.sales > 0 ? o.spend / o.sales : null)).filter(x => x != null));
     const lvLab = ['Campanha', 'Conjunto / Grupo', 'Anúncio'][lvl];
     const head = '<thead><tr>' + V2COLS.map(c => { const on = ss.k === c[0], lab = c[0] === 'name' ? lvLab : c[1];
-      return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '" title="clique p/ ordenar (melhor→pior) · de novo p/ inverter">' + lab + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
+      return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '" title="' + esc(thTitle(c)) + '">' + lab + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
     const sortLab = ss.k === 'name' ? 'nome' : (V2COLS.find(c => c[0] === ss.k) || [, ''])[1];
     const body = shown.map(o => { const m = v2Metrics(o), sel = v2IsSel(o, lvl), lucro = o.rev + (o.sales || 0) * (V2OPS + V2UPS) - o.spend;
       return '<tr class="' + (sel ? 'sel' : '') + '" data-key="' + encodeURIComponent(o.key) + '"><td><span title="' + esc(o.name) + '">' + (sel ? '● ' : '') + esc(o.name) + '</span></td>' +
         '<td>' + brlx(o.spend) + '</td><td>' + brl0(o.rev) + '</td><td>' + (m.roas != null ? pillR(m.roas) : '—') + '</td><td>' + (m.roasob != null ? pillR(m.roasob) : '—') + '</td><td>' + (m.roasobup != null ? pillR(m.roasobup) : '—') + '</td>' +
-        '<td>' + int(o.sales) + '</td><td>' + (m.cac != null ? pillC(m.cac, medC) : '—') + '</td><td>' + (m.cpm != null ? brl0(m.cpm) : '—') + '</td><td>' + (m.ctr != null ? pct(m.ctr) : '—') + '</td>' +
+        '<td>' + int(o.sales) + '</td><td>' + int(m.up) + '</td><td>' + int(m.ds) + '</td>' +
+        '<td>' + (m.cac != null ? pillC(m.cac, medC) : '—') + '</td><td>' + (m.cpm != null ? brl0(m.cpm) : '—') + '</td><td>' + (m.ctr != null ? pct(m.ctr) : '—') + '</td>' +
         '<td>' + (m.connect != null ? pct(m.connect) : '—') + '</td><td>' + (m.cpl != null ? brl(m.cpl) : '—') + '</td><td>' + (m.convPag != null ? pct(m.convPag) : '—') + '</td>' +
         '<td>' + (m.cpchk != null ? brl(m.cpchk) : '—') + '</td><td>' + (m.txchk != null ? pct(m.txchk) : '—') + '</td><td>' + (m.txcpr != null ? pct(m.txcpr) : '—') + '</td>' +
+        '<td>' + pctOr(m.txup) + '</td><td>' + pctOr(m.txds) + '</td>' +
         '<td class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</td></tr>'; }).join('');
     const more = list.length > shown.length ? ' <span class="hint">· top ' + shown.length + ' de ' + list.length + ' por ' + sortLab + '</span>' : '';
-    host.innerHTML = '<div class="card"><div class="ttl">' + title + ' <span class="hint">' + hint + '</span>' + more + '</div><div class="scroll"><table class="tbl v2tbl">' + head + '<tbody>' + body + '</tbody></table></div></div>';
+    const note = lvl === 0 ? '<div class="foot-note">' + esc(upsNote()) + '</div>' : '';
+    host.innerHTML = '<div class="card"><div class="ttl">' + title + ' <span class="hint">' + hint + '</span>' + more + '</div><div class="scroll"><table class="tbl v2tbl">' + head + '<tbody>' + body + '</tbody></table></div>' + note + '</div>';
     const byKey = {}; shown.forEach(o => { byKey[o.key] = o; });
     host.querySelectorAll('tbody tr').forEach(tr0 => tr0.addEventListener('click', () => { const o = byKey[decodeURIComponent(tr0.getAttribute('data-key'))]; if (o) v2Pick(lvl, o); }));
     host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'), s = ST.v2.sort[lvl]; if (s.k === k) s.rev = !s.rev; else { s.k = k; s.rev = false; } v2Table(host, title, hint, list, lvl); }));
@@ -937,9 +968,9 @@
     const adG = v2Group(adRows, 2);
     v2Table($('v2-ta'), 'Anúncios', V.sel.s != null ? 'do conjunto selecionado' : V.sel.c != null ? 'da campanha selecionada' : 'todos', adG, 2);
     v2Lines($('v2-la'), adG, 2);
-    const vd = {}; scope.forEach(x => { const o = vd[x.date] || (vd[x.date] = { date: x.date, spend: 0, rev: 0, sales: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, spendLp: 0 }); ['spend', 'rev', 'sales', 'impr', 'clicks', 'lpv', 'checkout'].forEach(k => { o[k] += x[k]; }); o.spendLp += spendLpOf(x); });
+    const vd = {}; scope.forEach(x => { const o = vd[x.date] || (vd[x.date] = Object.assign({ date: x.date, spend: 0, rev: 0, sales: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, spendLp: 0 }, UPS0())); ['spend', 'rev', 'sales', 'impr', 'clicks', 'lpv', 'checkout'].forEach(k => { o[k] += x[k]; }); o.spendLp += spendLpOf(x); addUps(o, x); });
     const vdRows = Object.keys(vd).map(k => vd[k]), vdOB = {}; vdRows.forEach(x => { vdOB[x.date] = (x.sales || 0) * (V2OPS + V2UPS); });
-    dailyTable($('v2-dt'), vdRows, vdOB, { custos: true });
+    dailyTable($('v2-dt'), vdRows, vdOB, { custos: true, upds: true });
   }
 
   /* ------------------------------------------------------------------
@@ -1046,10 +1077,11 @@
   const CRCOLS = [
     ['name', 'Anúncio', 'az'], ['spend', 'Gasto', 'hi', (o) => o.spend], ['rev', 'Faturamento', 'hi', (o) => o.rev], ['roas', 'ROAS', 'hi', (o, m) => m.roas],
     ['roasob', 'ROAS c/OB', 'hi', (o, m) => m.roasob], ['roasobup', 'ROAS c/OB+Up', 'hi', (o, m) => m.roasobup], ['sales', 'Vendas', 'hi', (o) => o.sales],
+    COL_UP, COL_DS,
     ['cac', 'CAC', 'lo', (o, m) => m.cac], ['cpm', 'CPM', 'lo', (o, m) => m.cpm], ['ctr', 'CTR', 'hi', (o, m) => m.ctr], ['hook', 'Hook rate', 'hi', (o, m) => m.hook],
     ['connect', 'Connect', 'hi', (o, m) => m.connect], ['cpl', 'Custo/LP', 'lo', (o, m) => m.cpl], ['convPag', 'Conv. pág.', 'hi', (o, m) => m.convPag],
     ['cpchk', 'Custo/CHK', 'lo', (o, m) => m.cpchk], ['txchk', 'Tx Chk', 'hi', (o, m) => m.txchk],
-    ['txcpr', 'Tx Compra', 'hi', (o, m) => m.txcpr], ['lucro', 'Lucro c/ OB+Up', 'hi', (o, m, ops, ups) => o.rev + (o.sales || 0) * (ops + ups) - o.spend]
+    ['txcpr', 'Tx Compra', 'hi', (o, m) => m.txcpr], COL_TXUP, COL_TXDS, ['lucro', 'Lucro c/ OB+Up', 'hi', (o, m, ops, ups) => o.rev + (o.sales || 0) * (ops + ups) - o.spend]
   ];
   function renderCriAds(r) {
     const C = ST.cri, host = $('cri-ads'); if (!host) return;
@@ -1073,18 +1105,20 @@
     const shown = rows.slice(0, 80);
     const medC = median(shown.map(x => (x.o.sales > 0 ? x.o.spend / x.o.sales : null)).filter(x => x != null));
     const head = '<thead><tr>' + CRCOLS.map(c => { const on = ss.k === c[0];
-      return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '" title="clique p/ ordenar (melhor→pior) · de novo p/ inverter">' + c[1] + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
+      return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '" title="' + esc(thTitle(c)) + '">' + c[1] + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
     const body = shown.map(x => { const o = x.o, m = x.m, lucro = o.rev + (o.sales || 0) * (ops + ups) - o.spend;
       return '<tr><td><span title="' + esc(o.name + ' · ' + pretty(o.c) + ' › ' + pretty(o.s)) + '">' + esc(o.name) + '</span></td>' +
         '<td>' + brlx(o.spend) + '</td><td>' + brl0(o.rev) + '</td><td>' + (m.roas != null ? pillR(m.roas) : '—') + '</td><td>' + (m.roasob != null ? pillR(m.roasob) : '—') + '</td><td>' + (m.roasobup != null ? pillR(m.roasobup) : '—') + '</td>' +
-        '<td>' + int(o.sales) + '</td><td>' + (m.cac != null ? pillC(m.cac, medC) : '—') + '</td><td>' + (m.cpm != null ? brl0(m.cpm) : '—') + '</td><td>' + (m.ctr != null ? pct(m.ctr) : '—') + '</td>' +
+        '<td>' + int(o.sales) + '</td><td>' + int(m.up) + '</td><td>' + int(m.ds) + '</td>' +
+        '<td>' + (m.cac != null ? pillC(m.cac, medC) : '—') + '</td><td>' + (m.cpm != null ? brl0(m.cpm) : '—') + '</td><td>' + (m.ctr != null ? pct(m.ctr) : '—') + '</td>' +
         '<td>' + (m.hook != null ? '<span class="pill ' + hookCls(m.hook, accHook) + '">' + pct(m.hook) + '</span>' : '—') + '</td>' +
         '<td>' + (m.connect != null ? pct(m.connect) : '—') + '</td><td>' + (m.cpl != null ? brl(m.cpl) : '—') + '</td><td>' + (m.convPag != null ? pct(m.convPag) : '—') + '</td>' +
         '<td>' + (m.cpchk != null ? brl(m.cpchk) : '—') + '</td><td>' + (m.txchk != null ? pct(m.txchk) : '—') + '</td><td>' + (m.txcpr != null ? pct(m.txcpr) : '—') + '</td>' +
+        '<td>' + pctOr(m.txup) + '</td><td>' + pctOr(m.txds) + '</td>' +
         '<td class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</td></tr>'; }).join('');
     const sortLab = ss.k === 'name' ? 'nome' : col[1];
     $('cri-ads-more').innerHTML = list.length > shown.length ? '· top ' + shown.length + ' de ' + list.length + ' por ' + sortLab : '· ' + list.length + ' anúncios';
-    host.innerHTML = '<div class="scroll"><table class="tbl crtbl">' + head + '<tbody>' + body + '</tbody></table></div>';
+    host.innerHTML = '<div class="scroll"><table class="tbl crtbl">' + head + '<tbody>' + body + '</tbody></table></div><div class="foot-note">' + esc(upsNote()) + '</div>';
     host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'); if (ss.k === k) ss.rev = !ss.rev; else { ss.k = k; ss.rev = false; } renderCriAds(curRange()); }));
   }
   function renderCriativos(r) { if (!$('cri-hook')) return; renderHookWeek(); renderCriAds(r); }
@@ -1248,7 +1282,7 @@
       '<div id="v2-tc"></div>' + card('Evolução diária · por campanha', 'métrica no seletor <b>Linhas</b> acima (ROAS · Vendas · Faturamento) · top 8 por gasto · clique na legenda p/ filtrar · passe o mouse p/ ver todas as métricas do dia · inclui hoje', '<div id="v2-lc"></div>') +
       '<div id="v2-ts"></div>' + card('Evolução diária · por conjunto/grupo', 'métrica no seletor <b>Linhas</b> acima · top 8 por gasto · clique na legenda p/ filtrar', '<div id="v2-ls"></div>') +
       '<div id="v2-ta"></div>' + card('Evolução diária · por anúncio', 'métrica no seletor <b>Linhas</b> acima · top 8 por gasto · clique na legenda p/ filtrar', '<div id="v2-la"></div>') +
-      card('Visão Diária', 'reage ao canal + item selecionado acima · dia a dia · ROAS c/OB estimado (OB ∝ vendas) · Connect/Conv.pág/Tx Chk/Tx Compra do funil · Custo/LP = gasto ÷ LPV e Custo/CHK = gasto ÷ checkout, só com o gasto da Meta', tbl('v2-dt')) + '</div></section>' +
+      card('Visão Diária', 'reage ao canal + item selecionado acima · dia a dia · ROAS c/OB estimado (OB ∝ vendas) · Connect/Conv.pág/Tx Chk/Tx Compra do funil · Custo/LP = gasto ÷ LPV e Custo/CHK = gasto ÷ checkout, só com o gasto da Meta · Up/DS e Tx Up/Tx DS como na tabela Campanhas', tbl('v2-dt')) + '</div></section>' +
       // Criativos
       '<section class="panel" id="tab-criativos" hidden><div class="sec-h"><div class="sec-t">🎬 Performance de criativos <span class="hint">hook rate = reproduções de vídeo de 3 s ÷ impressões × 100 · só Meta (anúncios com vídeo) · média ponderada pelas impressões</span></div></div>' +
       '<div class="mtiles" id="cri-tiles"></div>' +

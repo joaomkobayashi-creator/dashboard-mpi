@@ -167,12 +167,13 @@
       names: [], daily: [], grain: [] };
   }
   // traffic: [{d,c,s,a,spr,im,ck,lp,chk}] · dailyTraffic (opcional): {date:{spr,im,ck,lp,chk}} · sales: [{date,c,s,a,net,gross}]
-  function buildSource(traffic, dailyTraffic, sales, taxed) {
+  // ups (opcional): [{date,c,s,a,ds}] = vendas do Lastro (upsell; ds = downsell), atribuídas pela UTM como as vendas do MPI
+  function buildSource(traffic, dailyTraffic, sales, taxed, ups) {
     var S = emptySource(), tax = taxed ? CFG.TAX : 1;
     var grain = {}, order = [], triples = {}, days = {};
     function gkey(d, c, s, a) {
       var k = d + '\u0001' + c + '\u0001' + s + '\u0001' + a, g = grain[k];
-      if (!g) { g = grain[k] = { d: d, c: c, s: s, a: a, spr: 0, im: 0, ck: 0, lp: 0, chk: 0, vn: 0, rv: 0, gr: 0, vv: 0, imv: 0 }; order.push(k); }
+      if (!g) { g = grain[k] = { d: d, c: c, s: s, a: a, spr: 0, im: 0, ck: 0, lp: 0, chk: 0, vn: 0, rv: 0, gr: 0, vv: 0, imv: 0, up: 0, ds: 0 }; order.push(k); }
       return g;
     }
     function day(d) { return days[d] || (days[d] = { date: d, spendRaw: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, sales: 0, rev: 0, gross: 0, vv: 0, imv: 0 }); }
@@ -199,18 +200,24 @@
       var o = day(v.date); o.sales += 1; o.rev += v.net; o.gross += v.gross;
       if (!sMin || v.date < sMin) sMin = v.date; if (!sMax || v.date > sMax) sMax = v.date;
     });
-    // nomes internados + grão (descarta linhas sem gasto e sem venda)
+    (ups || []).forEach(function (v) {
+      var t = attribute(ix, v.c, v.s, v.a), g = gkey(v.date, t[0], t[1], t[2]);
+      if (v.ds) g.ds += 1; else g.up += 1;
+    });
+    // nomes internados + grão (descarta linhas sem gasto, sem venda e sem upsell/downsell)
     var nidx = {};
     function intern(n) { if (!nidx.hasOwnProperty(n)) { nidx[n] = S.names.length; S.names.push(n); } return nidx[n]; }
     var attr = 0;
     order.forEach(function (k) {
       var g = grain[k];
-      if (!(g.spr > 0) && !(g.vn > 0)) return;
+      if (!(g.spr > 0) && !(g.vn > 0) && !(g.up > 0) && !(g.ds > 0)) return;
       var spr = round2(g.spr);
       var row = { d: g.d, c: intern(g.c), s: intern(g.s), a: intern(g.a),
         sp: taxed ? round2(g.spr * tax) : spr, spr: spr, im: g.im, ck: g.ck, lp: g.lp, chk: g.chk,
         vn: g.vn, rv: round2(g.rv), gr: round2(g.gr) };
       if (g.imv > 0) { row.vv = g.vv; row.imv = g.imv; }     // vídeo 3 s e as impressões que têm esse dado
+      if (g.up > 0) row.up = g.up;                             // vendas do upsell (Lastro) atribuídas a esta linha
+      if (g.ds > 0) row.ds = g.ds;                             // vendas do downsell
       S.grain.push(row);
       if (g.c !== SEM) attr += g.vn;
     });
@@ -253,7 +260,7 @@
       googleDaily = {};
       gH.daily.forEach(function (r) { googleDaily[r[0]] = { spr: +r[1] || 0, im: +r[2] || 0, ck: +r[3] || 0 }; });
     }
-    var salesBy = { meta: [], google: [] }, ob = {};
+    var salesBy = { meta: [], google: [] }, upsBy = { meta: [], google: [] }, ob = {};
     (input.sales || []).forEach(function (v) {
       var cl = classify(v);
       if (!cl) return;
@@ -263,6 +270,8 @@
         var src = cl.ch === 'meta' ? 'm' : 'g', k = v.date + '\u0001' + cl.k + '\u0001' + src;
         var o = ob[k] || (ob[k] = { d: v.date, k: cl.k, src: src, s: 0, r: 0, g: 0 });
         o.s += 1; o.r += v.net; o.g += v.gross;
+        // upsell e downsell vêm com a mesma UTM da compra do MPI: vão também para a campanha › conjunto › anúncio
+        if (cl.k === 'lastro' || cl.k === 'lastro_ds') upsBy[cl.ch].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, ds: cl.k === 'lastro_ds' });
       }
     });
     var obDaily = Object.keys(ob).sort().map(function (k) { var o = ob[k]; return { d: o.d, k: o.k, src: o.src, s: o.s, r: round2(o.r), g: round2(o.g) }; });
@@ -271,8 +280,8 @@
       generatedAtBR: fmtBRDateTime(now),
       taxMultiplier: CFG.TAX,
       product: 'MPI',
-      meta: buildSource(metaTraffic, null, salesBy.meta, true),
-      google: buildSource(googleTraffic, googleDaily, salesBy.google, false),
+      meta: buildSource(metaTraffic, null, salesBy.meta, true, upsBy.meta),
+      google: buildSource(googleTraffic, googleDaily, salesBy.google, false, upsBy.google),
       ob: { daily: obDaily }
     };
   }
