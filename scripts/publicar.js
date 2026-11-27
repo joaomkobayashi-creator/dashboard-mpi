@@ -3,6 +3,7 @@
    MPI · monta a versão da web (GitHub Pages)
    1. Lê as duas planilhas pelo Google Visualization, só as colunas sem dados pessoais
       (as mesmas consultas do botão "Atualizar dados": src/pipeline.js, CFG.GVIZ_*).
+      Da planilha de tráfego lê as abas MPI | META e MPI | META | CA07 (esta é opcional).
    2. Recalcula o dashboard com o mesmo src/pipeline.js.
    3. Grava o site em <pasta>: index.html, data/snapshot.json e robots.txt.
 
@@ -99,19 +100,25 @@ async function main() {
   const P = box.MPIPipeline, C = P.CFG;
 
   console.log('Lendo as planilhas…');
-  const [tt, st] = await Promise.all([
-    gviz(C.TRAFFIC_ID, C.TRAFFIC_TAB, C.GVIZ_TRAFFIC).catch(e => {
-      if (!/NO_COLUMN/.test(e.message)) throw e;
-      return gviz(C.TRAFFIC_ID, C.TRAFFIC_TAB, C.GVIZ_TRAFFIC_SEM_K);
-    }),
-    gviz(C.SALES_ID, C.SALES_TAB, C.GVIZ_SALES)
+  // aba de tráfego do extrator (a coluna K, vídeo 3 s, pode faltar nas planilhas antigas)
+  const trafego = tab => gviz(C.TRAFFIC_ID, tab, C.GVIZ_TRAFFIC).catch(e => {
+    if (!/NO_COLUMN/.test(e.message)) throw e;
+    return gviz(C.TRAFFIC_ID, tab, C.GVIZ_TRAFFIC_SEM_K);
+  });
+  const [tt, st, ct] = await Promise.all([
+    trafego(C.TRAFFIC_TAB),
+    gviz(C.SALES_ID, C.SALES_TAB, C.GVIZ_SALES),
+    // a CA07 é opcional: se a leitura dela falhar, o site é publicado assim mesmo e a aba CA07 mostra o motivo
+    trafego(C.CA07_TAB).catch(e => ({ erro: e.message }))
   ]);
-  const raw = P.fromGviz(tt, st);
-  const model = P.build({ traffic: raw.traffic, sales: raw.sales, google: JSON.parse(read('google-historico.json')), now: new Date() });
-  const M = model.meta, G = model.google, tot = (M.totals.sales || 0) + (G.totals.sales || 0);
+  const raw = P.fromGviz(tt, st, ct);
+  const model = P.build({ traffic: raw.traffic, ca07: raw.ca07, ca07Error: raw.ca07Error, sales: raw.sales, google: JSON.parse(read('google-historico.json')), now: new Date() });
+  const M = model.meta, G = model.google, K = model.ca07 || { totals: {} }, tot = (M.totals.sales || 0) + (G.totals.sales || 0);
   console.log('  ' + NF.format(raw.traffic.length) + ' linhas de tráfego, ' + NF.format(raw.sales.length) + ' linhas de vendas de tráfego pago');
   const d0 = (M.daily[0] || {}).date, d1 = (M.daily[M.daily.length - 1] || {}).date;
   console.log('  ' + NF.format(tot) + ' vendas (' + NF.format(M.totals.sales || 0) + ' Meta, ' + NF.format(G.totals.sales || 0) + ' Google) · Meta ' + d0 + ' a ' + d1 + ' · gerado ' + model.generatedAtBR);
+  if (raw.ca07Error) console.log('  AVISO: CA07 sem dados nesta rodada (' + raw.ca07Error + '). O resto do site é publicado normalmente.');
+  else console.log('  CA07: ' + NF.format((raw.ca07 || []).length) + ' linhas de tráfego · ' + NF.format(K.totals.sales || 0) + ' vendas atribuídas · ' + (K.dateMin || '—') + ' a ' + (K.dateMax || '—'));
   if (!M.daily.length || !(M.totals.spendRaw > 0) || tot <= 0)
     throw new Error('a leitura veio incompleta (' + raw.traffic.length + ' linhas de tráfego, ' + raw.sales.length + ' de vendas). O site continua com a versão anterior');
 
