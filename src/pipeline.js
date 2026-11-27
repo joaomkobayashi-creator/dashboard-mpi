@@ -167,13 +167,13 @@
       names: [], daily: [], grain: [] };
   }
   // traffic: [{d,c,s,a,spr,im,ck,lp,chk}] · dailyTraffic (opcional): {date:{spr,im,ck,lp,chk}} · sales: [{date,c,s,a,net,gross}]
-  // ups (opcional): [{date,c,s,a,ds}] = vendas do Lastro (upsell; ds = downsell), atribuídas pela UTM como as vendas do MPI
+  // ups (opcional): [{date,c,s,a,ds,r}] = vendas do Lastro (upsell; ds = downsell; r = valor líquido), atribuídas pela UTM como as vendas do MPI
   function buildSource(traffic, dailyTraffic, sales, taxed, ups) {
     var S = emptySource(), tax = taxed ? CFG.TAX : 1;
     var grain = {}, order = [], triples = {}, days = {};
     function gkey(d, c, s, a) {
       var k = d + '\u0001' + c + '\u0001' + s + '\u0001' + a, g = grain[k];
-      if (!g) { g = grain[k] = { d: d, c: c, s: s, a: a, spr: 0, im: 0, ck: 0, lp: 0, chk: 0, vn: 0, rv: 0, gr: 0, vv: 0, imv: 0, up: 0, ds: 0 }; order.push(k); }
+      if (!g) { g = grain[k] = { d: d, c: c, s: s, a: a, spr: 0, im: 0, ck: 0, lp: 0, chk: 0, vn: 0, rv: 0, gr: 0, vv: 0, imv: 0, up: 0, ds: 0, ur: 0 }; order.push(k); }
       return g;
     }
     function day(d) { return days[d] || (days[d] = { date: d, spendRaw: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, sales: 0, rev: 0, gross: 0, vv: 0, imv: 0 }); }
@@ -203,6 +203,7 @@
     (ups || []).forEach(function (v) {
       var t = attribute(ix, v.c, v.s, v.a), g = gkey(v.date, t[0], t[1], t[2]);
       if (v.ds) g.ds += 1; else g.up += 1;
+      g.ur += v.r || 0;
     });
     // nomes internados + grão (descarta linhas sem gasto, sem venda e sem upsell/downsell)
     var nidx = {};
@@ -218,6 +219,7 @@
       if (g.imv > 0) { row.vv = g.vv; row.imv = g.imv; }     // vídeo 3 s e as impressões que têm esse dado
       if (g.up > 0) row.up = g.up;                             // vendas do upsell (Lastro) atribuídas a esta linha
       if (g.ds > 0) row.ds = g.ds;                             // vendas do downsell
+      if (g.ur) row.ur = round2(g.ur);                         // faturamento líquido do upsell + downsell desta linha
       S.grain.push(row);
       if (g.c !== SEM) attr += g.vn;
     });
@@ -271,7 +273,7 @@
         var o = ob[k] || (ob[k] = { d: v.date, k: cl.k, src: src, s: 0, r: 0, g: 0 });
         o.s += 1; o.r += v.net; o.g += v.gross;
         // upsell e downsell vêm com a mesma UTM da compra do MPI: vão também para a campanha › conjunto › anúncio
-        if (cl.k === 'lastro' || cl.k === 'lastro_ds') upsBy[cl.ch].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, ds: cl.k === 'lastro_ds' });
+        if (cl.k === 'lastro' || cl.k === 'lastro_ds') upsBy[cl.ch].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, ds: cl.k === 'lastro_ds', r: v.net });
       }
     });
     var obDaily = Object.keys(ob).sort().map(function (k) { var o = ob[k]; return { d: o.d, k: o.k, src: o.src, s: o.s, r: round2(o.r), g: round2(o.g) }; });
