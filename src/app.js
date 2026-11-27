@@ -1,6 +1,6 @@
 /* =====================================================================
    MPI · Dashboard de Vendas — interface
-   Lê o modelo gerado por MPIPipeline e desenha as 8 abas (SVG próprio, sem bibliotecas).
+   Lê o modelo gerado por MPIPipeline e desenha as abas (SVG próprio, sem bibliotecas).
 ===================================================================== */
 (function (root) {
   'use strict';
@@ -45,9 +45,10 @@
      Estado
   ------------------------------------------------------------------ */
   const ST = {
-    model: null, META: null, GOOG: null, OB: [], minDate: '', maxDate: '',
+    // CA07 = conta CA07 da Meta (aba própria); OB7 = order bump, upsell e downsell dela. Ficam fora de META, GOOG e OB.
+    model: null, META: null, GOOG: null, OB: [], CA07: null, OB7: [], C7: { tab: '', erro: '' }, minDate: '', maxDate: '',
     period: 'tudo', custom: null, tab: 'geral',
-    tree: { meta: { sort: { k: 'rev', rev: false }, exp: {}, init: false }, google: { sort: { k: 'rev', rev: false }, exp: {}, init: false } },
+    tree: { meta: { sort: { k: 'rev', rev: false }, exp: {}, init: false }, google: { sort: { k: 'rev', rev: false }, exp: {}, init: false }, ca07: { sort: { k: 'spend', rev: false }, exp: {}, init: false } },
     micro: { sel: { c: null, s: null, a: null }, exp: {} },
     v2: { sel: { c: null, s: null, a: null }, ch: 'geral', lm: 'roas', sort: { 0: { k: 'spend', rev: false }, 1: { k: 'spend', rev: false }, 2: { k: 'spend', rev: false } } },
     histWeeks: 8,
@@ -57,7 +58,7 @@
   const pretty = x => (x === SEM ? '— sem rastreio —' : x);
   const PRESETS = [['hoje', 'Hoje'], ['ontem', 'Ontem'], ['mes', 'Este mês'], ['7d', '7 dias'], ['30d', '30 dias'], ['90d', '90 dias'], ['tudo', 'Tudo']];
   const TABS = [
-    ['geral', 'Visão Geral', ''], ['consolidado', 'Consolidado', '📊'], ['meta', 'Meta Ads', 'dot:' + COL.meta], ['google', 'Google / YouTube', 'dot:' + COL.goog],
+    ['geral', 'Visão Geral', ''], ['consolidado', 'Consolidado', '📊'], ['meta', 'Meta Ads', 'dot:' + COL.meta], ['ca07', 'CA07', 'dot:' + COL.violet], ['google', 'Google / YouTube', 'dot:' + COL.goog],
     ['v2', 'Otimização V2', '⚡'], ['criativos', 'Criativos', '🎬'], ['micro', 'Otimização Micro', '🔬'], ['ciclo', 'Ciclo do Mês', '📉'], ['historico', 'Histórico', '📅']
   ];
   const METS = ['spend', 'spendRaw', 'impr', 'clicks', 'lpv', 'checkout', 'sales', 'rev', 'gross'];
@@ -105,10 +106,14 @@
     ST.META = prepSource(model.meta, 'meta');
     ST.GOOG = prepSource(model.google, 'google');
     ST.OB = ((model.ob && model.ob.daily) || []).slice();
+    const c7 = model.ca07 || {};
+    ST.CA07 = prepSource(c7, 'ca07');
+    ST.OB7 = ((c7.ob && c7.ob.daily) || []).slice();
+    ST.C7 = { tab: c7.tab || 'MPI | META | CA07', erro: c7.erro || '' };
     fillUpRev(); fillObRev();
     ST.upStart = upStart(); ST.dsStart = dsStart();     // 1º dia de cada oferta (base do Tx Up e do Tx DS)
     const ds = [];
-    [ST.META, ST.GOOG].forEach(S => S.daily.forEach(d => { if (isISO(d.date)) ds.push(d.date); }));
+    [ST.META, ST.GOOG, ST.CA07].forEach(S => S.daily.forEach(d => { if (isISO(d.date)) ds.push(d.date); }));
     ds.sort();
     ST.minDate = ds[0] || ''; ST.maxDate = ds[ds.length - 1] || '';
     if (ST.custom) ST.custom = [ST.custom[0] < ST.minDate ? ST.minDate : ST.custom[0], ST.custom[1] > ST.maxDate ? ST.maxDate : ST.custom[1]];
@@ -160,10 +165,10 @@
     }));
     return Object.keys(m).sort().map(k => m[k]);
   }
-  // order bump + upsell + downsell no período; src: 'm' | 'g' | null (ambos)
-  function obAgg(r, src) {
+  // order bump + upsell + downsell no período; src: 'm' | 'g' | null (ambos) · list = ST.OB7 para a CA07
+  function obAgg(r, src, list) {
     const o = { sales: 0, rev: 0, by: {}, byDay: {}, byCat: {}, obS: 0, obR: 0, upS: 0, upR: 0, dsS: 0, dsR: 0 };
-    ST.OB.forEach(x => {
+    (list || ST.OB).forEach(x => {
       if (!isISO(x.d) || !inR(x.d, r) || (src && x.src !== src)) return;
       o.sales += x.s; o.rev += x.r;
       const b = o.by[x.k] || (o.by[x.k] = { s: 0, r: 0 }); b.s += x.s; b.r += x.r;
@@ -180,7 +185,7 @@
   function firstDate(pred) { let f = null; ST.OB.forEach(x => { if (pred(x.k) && isISO(x.d) && (!f || x.d < f)) f = x.d; }); return f; }
   const upStart = () => firstDate(isUp);
   const dsStart = () => firstDate(isDs);
-  const scopeSources = scope => (scope === 'm' ? [ST.META] : scope === 'g' ? [ST.GOOG] : [ST.META, ST.GOOG]);
+  const scopeSources = scope => (scope === 'm' ? [ST.META] : scope === 'g' ? [ST.GOOG] : scope === 'c7' ? [ST.CA07] : [ST.META, ST.GOOG]);
   // vendas MPI que já podiam ver o upsell (desde o 1º dia da oferta)
   function upBaseOf(scope, r) {
     const f = upStart(); if (!f || !r) return null;
@@ -192,7 +197,7 @@
     const f = dsStart(); if (!f || !r) return null;
     const a = r[0] && r[0] > f ? r[0] : f, b = r[1]; if (b && a > b) return 0;
     const mpi = scopeSources(scope).reduce((t, S) => t + sumDaily(S, [a, b]).sales, 0);
-    let up = 0; ST.OB.forEach(x => { if (x.k === 'lastro' && isISO(x.d) && x.d >= a && x.d <= b && (!scope || x.src === scope)) up += x.s; });
+    let up = 0; (scope === 'c7' ? ST.OB7 : ST.OB).forEach(x => { if (x.k === 'lastro' && isISO(x.d) && x.d >= a && x.d <= b && (!scope || x.src === scope)) up += x.s; });
     return Math.max(0, mpi - up);
   }
 
@@ -251,7 +256,16 @@
         { k: 'clicks', l: 'Cliques', cost: 'CPC', cf: a => dv(a.spend, a.clicks), rate: 'Conversão', rfn: a => dv(a.sales, a.clicks) },
         { k: 'sales', l: 'Vendas', cost: 'CAC', cf: a => dv(a.spend, a.sales) }] }
   };
-  const srcData = cfg => (cfg.key === 'meta' ? ST.META : ST.GOOG);
+  // conta CA07: as mesmas telas da aba Meta Ads, só com as campanhas dela (pfx 'c7' = código do order bump dela)
+  SRC.ca07 = Object.assign({}, SRC.meta, { key: 'ca07', pfx: 'c7', label: 'Meta · CA07' });
+  const srcData = cfg => (cfg.key === 'meta' ? ST.META : cfg.key === 'ca07' ? ST.CA07 : ST.GOOG);
+  const obOf = (cfg, r) => (cfg.key === 'ca07' ? obAgg(r, null, ST.OB7) : obAgg(r, cfg.pfx));
+  // a CA07 gastou e nenhuma venda chegou com a UTM das campanhas dela: rastreio a conferir (não sugere pausar por falta de venda)
+  function c7Untracked() {
+    let sp = 0, vn = 0, chk = 0; ((ST.CA07 && ST.CA07.daily) || []).forEach(d => { sp += d.spend || 0; vn += d.sales || 0; chk += d.checkout || 0; });
+    return sp > 0 && vn === 0 ? { sp, chk } : null;
+  }
+  const untrackedOf = cfg => cfg.key === 'ca07' && !!c7Untracked();
   const subRow = (k, x, t) => '<div class="sr"><span class="k">' + k + '</span><span class="x">' + x + (t || '') + '</span></div>';
   const kcard = (cls, label, val, subs) => '<div class="kc' + (cls ? ' ' + cls : '') + '"><div class="main"><div class="l">' + label + '</div><div class="v">' + val + '</div></div><div class="subs">' + subs + '</div></div>';
 
@@ -278,7 +292,7 @@
     const ptaxa = cfg.hasCheckout ? dv(p.sales, p.checkout) : dv(p.sales, p.clicks);
     const lucro = fatTot - a.spend;
     let h = '<div class="hero"><div class="l">Investimento' + (cfg.taxed ? ' com imposto' : '') + '</div><div class="v">' + brl(a.spend) + '</div>' +
-      '<div class="f"><span>Gerenciador <b>' + brl0(a.spendRaw) + '</b></span><span>' + (cfg.taxed ? 'imposto <b>+13,85%</b>' : 'sem imposto') + '</span></div>' + goalStrip() + '</div>';
+      '<div class="f"><span>Gerenciador <b>' + brl0(a.spendRaw) + '</b></span><span>' + (cfg.taxed ? 'imposto <b>+13,85%</b>' : 'sem imposto') + '</span></div>' + (cfg.key === 'ca07' ? '' : goalStrip()) + '</div>';
     h += kcard('hl', 'Faturamento', brl0(a.rev),
       subRow('Lucro c/ OB+Up', '<span class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</span>') +
       subRow('Ticket médio', a.sales ? brl(ticket) : '—', trend(ticket, dv(p.rev, p.sales), true)));
@@ -546,11 +560,13 @@
     const keys = obj => Object.keys(obj).sort((x, y) => cmp(obj[x], obj[y]));
     const order = keys(camps);
     if (!T.init) { order.slice(0, 3).forEach(ck => { T.exp['c:' + ck] = true; }); T.init = true; }
-    const cols = treeCols(cfg);
+    const cols = treeCols(cfg), untracked = untrackedOf(cfg);
     const head = '<thead><tr>' + cols.map(c => { const on = ss.k === c[0], lab = c[0] === 'name' ? 'Campanha › ' + cfg.mid + ' › Anúncio' : c[1];
       return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '">' + lab + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
+    // sem nenhuma venda rastreada na conta, "Pausar" (gastou e não vendeu) seria conselho errado: mostra o motivo
+    const cell = (k, n) => (untracked && k === 'act' && n.spend > 0 && n.sales === 0 ? '<span class="act a-ins">sem venda rastreada</span>' : treeCell(k, n, medR, medC));
     const rowHTML = (n, lvl, key, kids) => '<tr class="lv' + lvl + (kids ? ' par' : '') + '" data-key="' + encodeURIComponent(key) + '"><td><span title="' + esc(n.full || n.name) + '"><span class="car' + (kids ? (T.exp[key] ? ' open' : '') : ' leaf') + '">' + (kids ? '▶' : '•') + '</span> ' + esc(n.name) + '</span></td>' +
-      cols.slice(1).map(c => '<td>' + treeCell(c[0], n, medR, medC) + '</td>').join('') + '</tr>';
+      cols.slice(1).map(c => '<td>' + cell(c[0], n) + '</td>').join('') + '</tr>';
     const out = [];
     order.forEach(ck => { const c = camps[ck], k0 = 'c:' + ck; out.push(rowHTML(c, 0, k0, Object.keys(c.kids).length > 0));
       if (T.exp[k0]) keys(c.kids).forEach(sk => { const sn = c.kids[sk], k1 = k0 + '|s:' + sk; out.push(rowHTML(sn, 1, k1, Object.keys(sn.kids).length > 0));
@@ -558,6 +574,7 @@
     if (!out.length) out.push('<tr><td colspan="' + cols.length + '" class="empty">Sem dados no período.</td></tr>');
     host.innerHTML = head + '<tbody>' + out.join('') + '</tbody>';
     $(cfg.pfx + '-tlegend').innerHTML = '<span><span class="act a-acel">Acelerar</span> ROAS ≥ 1,2× a mediana</span><span><span class="act a-rev">Revisar</span> ROAS ≤ 0,6×</span><span><span class="act a-pause">Pausar</span> gastou e não vendeu</span>' +
+      (untracked ? '<span><span class="act a-ins">sem venda rastreada</span> no lugar de Pausar enquanto nenhuma venda chega com a UTM das campanhas desta conta</span>' : '') +
       '<span style="color:var(--muted2)">clique num cabeçalho p/ ordenar (melhor→pior); clique de novo p/ inverter</span><span style="color:var(--muted2)">ROAS c/OB = só order bump · ROAS c/OB+Up = order bump + upsell + downsell · valores reais de cada linha, atribuídos pela UTM da venda</span>';
     host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'); if (ss.k === k) ss.rev = !ss.rev; else { ss.k = k; ss.rev = false; } renderTree(cfg, curRange()); }));
     host.querySelectorAll('tr.par').forEach(tr0 => tr0.addEventListener('click', () => { const k = decodeURIComponent(tr0.getAttribute('data-key')); T.exp[k] = !T.exp[k]; renderTree(cfg, curRange()); }));
@@ -573,13 +590,15 @@
     const S = srcData(cfg), rows = S.grain.filter(x => inR(x.date, r)), a = sumDaily(S, r), acc = dv(a.rev, a.spend), out = [];
     const camps = groupBy(rows, x => (x.campaign === SEM ? null : x.campaign)).filter(n => n.spend > 0);
     const ads = groupBy(rows, x => (x.ad === SEM || x.campaign === SEM ? null : x.ad + ' ⟨' + x.campaign + '⟩')).filter(n => n.spend > 0);
-    const rz = n => dv(n.rev, n.spend);
+    const rz = n => dv(n.rev, n.spend), untracked = untrackedOf(cfg);
+    if (untracked) out.push(insCard('info', '🔎', 'Rastreio', 'Vendas ainda não rastreadas nesta conta',
+      'Nenhuma venda da planilha veio com a UTM das campanhas desta conta. Por isso as sugestões de pausa ficam desligadas até as vendas aparecerem.'));
     camps.filter(n => n.sales >= 8 && rz(n) >= Math.max(1, acc * 1.15)).sort((x, y) => rz(y) - rz(x)).slice(0, 2).forEach(n => out.push(insCard('acel', '🚀', 'Escalar', esc(cut52(n.key)),
       'ROAS <b>' + rf(rz(n)) + '</b> (' + pct((rz(n) / acc - 1) * 100) + ' acima da média) · <b>' + int(n.sales) + '</b> vendas · CAC <b>' + brl0(dv(n.spend, n.sales)) + '</b> · gasto ' + brl0(n.spend) + '. Tem espaço p/ aumentar orçamento.')));
     const good = ads.filter(n => n.sales >= 6).sort((x, y) => rz(y) - rz(x));
     if (good.length && rz(good[0]) >= acc * 1.1) { const g = good[0]; out.push(insCard('acel', '🎯', 'Criativo campeão', esc(g.key.split(' ⟨')[0]),
       'Melhor ROAS entre os anúncios: <b>' + rf(rz(g)) + '</b> · ' + int(g.sales) + ' vendas · CAC ' + brl0(dv(g.spend, g.sales)) + '. Vale duplicar em novos conjuntos/públicos.')); }
-    camps.filter(n => n.sales === 0 && n.spend >= a.spend * 0.01).sort((x, y) => y.spend - x.spend).slice(0, 2).forEach(n => out.push(insCard('pause', '⛔', 'Pausar', esc(cut52(n.key)),
+    camps.filter(n => !untracked && n.sales === 0 && n.spend >= a.spend * 0.01).sort((x, y) => y.spend - x.spend).slice(0, 2).forEach(n => out.push(insCard('pause', '⛔', 'Pausar', esc(cut52(n.key)),
       'Gastou <b>' + brl0(n.spend) + '</b> e <b>não gerou venda</b> no período. Candidata a pausa imediata.')));
     camps.filter(n => n.sales > 0 && rz(n) <= acc * 0.6 && n.spend >= a.spend * 0.03).sort((x, y) => (x.rev - x.spend) - (y.rev - y.spend)).slice(0, 2).forEach(n => out.push(insCard('pause', '⚠️', 'Revisar', esc(cut52(n.key)),
       'ROAS <b>' + rf(rz(n)) + '</b> (bem abaixo da média ' + rf(acc) + ') · gasto ' + brl0(n.spend) + ' p/ ' + brl0(n.rev) + ' · prejuízo ' + brl0(n.spend - n.rev) + '. Reveja criativo/público ou corte.')));
@@ -591,8 +610,23 @@
   /* ------------------------------------------------------------------
      Abas Meta e Google
   ------------------------------------------------------------------ */
+  // aba CA07: de onde vêm os números e os avisos (aba do extrator não lida, nenhuma venda rastreada)
+  function renderCa07Info() {
+    const host = $('c7-info'); if (!host) return;
+    const S = ST.CA07, tab = esc(ST.C7.tab), d0 = S.dateMin ? ddmm(S.dateMin) + '/' + S.dateMin.slice(0, 4) : '', u = c7Untracked(), out = [];
+    if (ST.C7.erro) out.push(insCard('pause', '⚠️', 'Leitura', 'A aba ' + tab + ' não foi lida nesta atualização',
+      esc(ST.C7.erro) + '. Os números da CA07 voltam na próxima atualização. Até lá, as vendas dela ficam como sem rastreio na aba Meta Ads.'));
+    else if (!S.daily.length) out.push(insCard('info', 'ℹ️', 'Sem dados', 'Ainda não há dados da CA07', 'A aba ' + tab + ' do extrator ainda não tem linhas com gasto.'));
+    if (u) out.push(insCard('pause', '🔎', 'Rastreio', 'Nenhuma venda da planilha veio com a UTM destas campanhas',
+      'Desde ' + d0 + ' a CA07 gastou <b>' + brl0(u.sp) + '</b> (com imposto) e teve <b>' + int(u.chk) + '</b> checkouts iniciados. Mesmo assim, nenhuma venda chegou com o nome de uma campanha desta conta no utm_campaign. ' +
+      'Confira os parâmetros de URL dos anúncios da CA07: utm_campaign, utm_term e utm_content precisam trazer os nomes da campanha, do conjunto e do anúncio. As vendas novas aparecem aqui sozinhas.'));
+    host.innerHTML = '<div class="ttl">🗂️ Conta CA07 · Meta Ads <span class="hint">investimento e métricas da aba <b>' + tab + '</b> do extrator' + (d0 ? ' (desde ' + d0 + ')' : '') +
+      ', com o imposto de 13,85% · vendas, order bump e upsell da planilha de vendas, atribuídos pela UTM às campanhas desta conta · estes números ficam só nesta aba; as outras abas continuam com a conta principal e o Google</span></div>' +
+      (out.length ? '<div class="ins-grid">' + out.join('') + '</div>' : '');
+  }
   function renderSource(cfg, r, p) {
-    const S = srcData(cfg), a = sumDaily(S, r), pa = sumDaily(S, p), days = daysIn(S, r), ob = obAgg(r, cfg.pfx);
+    const S = srcData(cfg), a = sumDaily(S, r), pa = sumDaily(S, p), days = daysIn(S, r), ob = obOf(cfg, r);
+    if (cfg.key === 'ca07') renderCa07Info();
     $(cfg.pfx + '-kpi').innerHTML = kpiColumn(cfg, a, pa, ob);
     $(cfg.pfx + '-fun').innerHTML = funnelHTML(cfg, a, pa);
     chartSales($(cfg.pfx + '-cs'), days);
@@ -1257,7 +1291,7 @@
     '<path d="M14 30 L30 19 L40 24 L51 13" fill="none" stroke="#e8b64a" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="51" cy="13" r="3.6" fill="#f6d582"/></svg>';
   function sourceSection(cfg) {
     const p = cfg.pfx, taxNote = cfg.taxed ? 'imposto incluso' : 'sem imposto';
-    return '<section class="panel" id="tab-' + cfg.key + '" hidden>' +
+    return '<section class="panel" id="tab-' + cfg.key + '" hidden>' + (cfg.key === 'ca07' ? '<div class="card" id="c7-info"></div>' : '') +
       '<div class="fgrid"><div class="kcol" id="' + p + '-kpi"></div>' + card('Funil de venda', cfg.label + ' · ' + taxNote + ' · seta = vs. período anterior', '<div id="' + p + '-fun"></div>', '', '') + '</div>' +
       card('🎁 Order Bumps + Upsell — ' + cfg.label, 'faturamento e vendas extras do MPI · order bump + upsell · ' + taxNote, '<div class="obstats" id="' + p + '-obs"></div><div class="obbreak"><div class="obbreak-h">Faturamento por item extra</div><div id="' + p + '-obb"></div></div>', 'obc') +
       '<div class="g2">' + card('Vendas × Faturamento por dia', '', '<div id="' + p + '-cs"></div>') + card('Investimento × ROAS por dia', 'barras = gasto' + (cfg.taxed ? ' c/ imposto' : '') + ' · linha = ROAS', '<div id="' + p + '-cr"></div>') + '</div>' +
@@ -1290,7 +1324,7 @@
       '</section>' +
       // Consolidado
       '<section class="panel" id="tab-consolidado" hidden><div class="cons-t">Funil consolidado <span>MPI · Meta + Google · no período selecionado</span></div><div class="cons-fun" id="cons-fun"></div><div class="cons-res" id="cons-res"></div></section>' +
-      sourceSection(SRC.meta) + sourceSection(SRC.google) +
+      sourceSection(SRC.meta) + sourceSection(SRC.ca07) + sourceSection(SRC.google) +
       // V2
       '<section class="panel" id="tab-v2" hidden><div id="v2-wrap"><div class="v2bar"><div class="v2f" id="v2-filters"></div><div class="crumbs"><span class="lab">Filtro ativo:</span> <span id="v2-crumb"></span></div></div>' +
       '<div class="fgrid"><div class="kcol" id="v2-kpi"></div><div class="ccol">' + card('Combinação diária', 'barras = investimento (azul) + faturamento (verde) · linha dourada = ROAS · reage 100% ao item filtrado · inclui hoje', '<div id="v2-daily"></div>') + '</div></div>' +
@@ -1347,9 +1381,10 @@
     const m = ST.model, tm = ST.META.totals || {}, tg = ST.GOOG.totals || {};
     $('upd-at').textContent = m.generatedAtBR || '—';
     const g = ST.GOOG.daily.length ? 'Google ' + ddmm(ST.GOOG.dateMin) + ' → ' + ddmm(ST.GOOG.dateMax) : 'Google: sem dados';
-    $('coverage').innerHTML = 'Funil <b>' + esc(m.product || 'MPI') + '</b> · Meta ' + ddmm(ST.META.dateMin) + ' → ' + ddmm(ST.META.dateMax) + ' · ' + g +
+    const c7 = ST.CA07.daily.length ? ' · CA07 ' + ddmm(ST.CA07.dateMin) + ' → ' + ddmm(ST.CA07.dateMax) + ' (só na aba CA07)' : '';
+    $('coverage').innerHTML = 'Funil <b>' + esc(m.product || 'MPI') + '</b> · Meta ' + ddmm(ST.META.dateMin) + ' → ' + ddmm(ST.META.dateMax) + ' · ' + g + c7 +
       ' · <b>' + int((tm.sales || 0) + (tg.sales || 0)) + '</b> vendas atribuídas ao tráfego pago (' + int(tm.sales || 0) + ' Meta · ' + int(tg.sales || 0) + ' Google).';
-    $('foot').innerHTML = 'MPI · dados agregados das planilhas de tráfego e vendas, somente leitura · imposto Meta ×<b>' + String((m.taxMultiplier || 1.1385).toFixed(4)).replace('.', ',') + '</b> incluso no investimento e nas métricas · Google sem imposto · faturamento = valor líquido da venda (após taxas do gateway) · vendas atribuídas por UTM (origem, campanha e criativo) · tráfego do Google: histórico fixo até ' + (ST.GOOG.dateMax ? ddmm(ST.GOOG.dateMax) + '/' + ST.GOOG.dateMax.slice(0, 4) : '—');
+    $('foot').innerHTML = 'MPI · dados agregados das planilhas de tráfego e vendas, somente leitura · imposto Meta ×<b>' + String((m.taxMultiplier || 1.1385).toFixed(4)).replace('.', ',') + '</b> incluso no investimento e nas métricas · Google sem imposto · faturamento = valor líquido da venda (após taxas do gateway) · vendas atribuídas por UTM (origem, campanha e criativo) · conta CA07 da Meta: só na aba CA07 · tráfego do Google: histórico fixo até ' + (ST.GOOG.dateMax ? ddmm(ST.GOOG.dateMax) + '/' + ST.GOOG.dateMax.slice(0, 4) : '—');
   }
   function activate(id) {
     if (!TABS.some(t => t[0] === id)) id = 'geral';
@@ -1362,6 +1397,7 @@
     const safe = (name, fn) => { try { fn(); } catch (e) { console.error('[MPI] falha ao desenhar ' + name, e); } };
     safe('geral', () => renderGeral(r));
     safe('meta', () => renderSource(SRC.meta, r, p));
+    safe('ca07', () => renderSource(SRC.ca07, r, p));
     safe('google', () => renderSource(SRC.google, r, p));
     safe('consolidado', () => renderConsolidado(r));
     safe('micro', () => renderMicro(r));

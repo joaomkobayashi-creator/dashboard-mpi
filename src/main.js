@@ -48,7 +48,8 @@
   const stamp = m => (m && m.generatedAt) || '';
   const newest = list => list.filter(Boolean).sort((a, b) => stamp(b).localeCompare(stamp(a)))[0] || null;
   const emptyModel = () => ({ generatedAt: '', generatedAtBR: '—', taxMultiplier: 1.1385, product: 'MPI',
-    meta: { names: [], daily: [], grain: [], totals: {} }, google: { names: [], daily: [], grain: [], totals: {} }, ob: { daily: [] } });
+    meta: { names: [], daily: [], grain: [], totals: {} }, google: { names: [], daily: [], grain: [], totals: {} }, ob: { daily: [] },
+    ca07: { names: [], daily: [], grain: [], totals: {}, ob: { daily: [] } } });
 
   /* ---------- capacidades do claude.ai ---------- */
   const inClaude = () => !!(window.claude && typeof window.claude.use === 'function');
@@ -134,7 +135,8 @@
     const tot = (model.meta.totals.sales || 0) + (model.google.totals.sales || 0);
     status('Salvando…', '');
     const saved = await persist(model);
-    status('✓ Atualizado: ' + NF0.format(tot) + ' vendas de tráfego pago, ' + NF0.format(raw.traffic.length) + ' linhas de tráfego (' + Math.round((Date.now() - t0) / 1000) + ' s) · ' + saved + '.', 'ok');
+    const c7 = raw.ca07Error ? ' · CA07 não foi lida (' + raw.ca07Error + ')' : raw.ca07 ? ' · CA07: ' + NF0.format(raw.ca07.length) + ' linhas' : '';
+    status('✓ Atualizado: ' + NF0.format(tot) + ' vendas de tráfego pago, ' + NF0.format(raw.traffic.length) + ' linhas de tráfego' + c7 + ' (' + Math.round((Date.now() - t0) / 1000) + ' s) · ' + saved + '.', 'ok');
   }
   async function refresh() {
     if (busy) return; busy = true; setBusy(true);
@@ -153,7 +155,7 @@
         raw = await MPIPipeline.viaGviz((d, n) => { if (live()) progress(d, n); });
       }
       status('Calculando…', ''); progress(1, 1);
-      const model = MPIPipeline.build({ traffic: raw.traffic, sales: raw.sales, google: GOOGLE_HIST, now: new Date() });
+      const model = MPIPipeline.build({ traffic: raw.traffic, ca07: raw.ca07, ca07Error: raw.ca07Error, sales: raw.sales, google: GOOGLE_HIST, now: new Date() });
       const tot = (model.meta.totals.sales || 0) + (model.google.totals.sales || 0);
       if (!model.meta.daily.length || !(model.meta.totals.spendRaw > 0) || tot <= 0)
         throw new Error('a leitura veio incompleta (' + raw.traffic.length + ' linhas de tráfego, ' + raw.sales.length + ' linhas de vendas). Nada foi alterado');

@@ -15,6 +15,9 @@
     TAX: 1.1385,                                   // imposto Meta (13,85%) sobre o gasto do gerenciador
     TRAFFIC_ID: PLAN.trafego || '',
     TRAFFIC_TAB: 'MPI | META',
+    // conta CA07 (Meta, desde 23/11/2026): aba própria na mesma planilha do extrator, no mesmo formato da MPI | META.
+    // Aparece só na aba CA07 do dashboard; as vendas com a UTM das campanhas dela saem da Meta das outras abas.
+    CA07_TAB: 'MPI | META | CA07',
     SALES_ID: PLAN.vendas || '',
     SALES_TAB: 'vendas',
     // leituras pelo Google Visualization: só as colunas sem dados pessoais (vendas: B a D ficam de fora)
@@ -245,20 +248,45 @@
   }
 
   /* ---------------- modelo completo ---------------- */
-  // input: { traffic: [ [campanha, conjunto, anúncio, gasto, impressões, LPV, cliques, checkout, data], ... ],
-  //          sales:   [ {prod, date, gross, net, src, med, content, term, campaign}, ... ],
-  //          google:  conteúdo de google-historico.json, now: Date }
-  function build(input) {
-    var now = input.now || new Date();
-    var metaTraffic = [];
-    (input.traffic || []).forEach(function (r) {
+  // linhas de tráfego da Meta (abas do extrator: MPI | META e MPI | META | CA07) -> {d,c,s,a,spr,im,lp,ck,chk,vv,imv}
+  function metaRows(rows) {
+    var out = [];
+    (rows || []).forEach(function (r) {
       var d = isoDate(r[8]);
       if (!d || !txt(r[0]).trim()) return;
       // coluna K (posição 9 aqui) = reproduções de vídeo de 3 s; vazia = linha gravada antes de o extrator ter a coluna
       var vr = r[9], hasV = vr != null && String(vr).trim() !== '';
-      metaTraffic.push({ d: d, c: txt(r[0]), s: txt(r[1]), a: txt(r[2]), spr: num(r[3]), im: num(r[4]), lp: num(r[5]), ck: num(r[6]), chk: num(r[7]),
+      out.push({ d: d, c: txt(r[0]), s: txt(r[1]), a: txt(r[2]), spr: num(r[3]), im: num(r[4]), lp: num(r[5]), ck: num(r[6]), chk: num(r[7]),
         vv: hasV ? num(vr) : 0, imv: hasV ? num(r[4]) : 0 });
     });
+    return out;
+  }
+  // índice de nomes (campanha › conjunto › anúncio) de um tráfego, para atribuir as vendas pela UTM
+  function trafficIndex(traffic) {
+    var triples = {};
+    traffic.forEach(function (r) { var tk = r.c + '\u0001' + r.s + '\u0001' + r.a; (triples[tk] || (triples[tk] = { c: r.c, s: r.s, a: r.a, spend: 0 })).spend += r.spr; });
+    return buildIndex(Object.keys(triples).map(function (k) { return triples[k]; }));
+  }
+  // input: { traffic: [ [campanha, conjunto, anúncio, gasto, impressões, LPV, cliques, checkout, data, vídeo 3 s], ... ],
+  //          ca07:    linhas da aba MPI | META | CA07, no mesmo formato (opcional) · ca07Error: por que ela não foi lida (opcional)
+  //          sales:   [ {prod, date, gross, net, src, med, content, term, campaign}, ... ],
+  //          google:  conteúdo de google-historico.json, now: Date }
+  function build(input) {
+    var now = input.now || new Date();
+    var metaTraffic = metaRows(input.traffic), ca07Traffic = metaRows(input.ca07);
+    // venda da Meta -> conta. Vale primeiro o nome exato da campanha (conta principal, depois CA07); depois a campanha
+    // renomeada (mesmo conjunto + anúncio), na mesma ordem. O que não casa com nenhuma fica na conta principal (sem rastreio).
+    var hasCa07 = ca07Traffic.length > 0, ixMeta = hasCa07 ? trafficIndex(metaTraffic) : null, ixCa07 = hasCa07 ? trafficIndex(ca07Traffic) : null;
+    var hasOwn = Object.prototype.hasOwnProperty;
+    function metaAccount(c, s, a) {
+      if (!hasCa07) return 'meta';
+      var nc = norm(c);
+      if (hasOwn.call(ixMeta.camp, nc)) return 'meta';
+      if (hasOwn.call(ixCa07.camp, nc)) return 'ca07';
+      if (attribute(ixMeta, c, s, a)[0] !== SEM) return 'meta';
+      if (attribute(ixCa07, c, s, a)[0] !== SEM) return 'ca07';
+      return 'meta';
+    }
     var gH = input.google || { names: [], rows: [], daily: [] }, gN = gH.names || [];
     var googleTraffic = (gH.rows || []).map(function (r) {
       return { d: r[0], c: gN[r[1]], s: gN[r[2]], a: gN[r[3]], spr: +r[4] || 0, im: +r[5] || 0, ck: +r[6] || 0, lp: 0, chk: 0 };
@@ -268,22 +296,29 @@
       googleDaily = {};
       gH.daily.forEach(function (r) { googleDaily[r[0]] = { spr: +r[1] || 0, im: +r[2] || 0, ck: +r[3] || 0 }; });
     }
-    var salesBy = { meta: [], google: [] }, upsBy = { meta: [], google: [] }, bumpsBy = { meta: [], google: [] }, ob = {};
+    var salesBy = { meta: [], google: [], ca07: [] }, upsBy = { meta: [], google: [], ca07: [] }, bumpsBy = { meta: [], google: [], ca07: [] };
+    var ob = {}, ob7 = {};                                   // ob7 = order bump, upsell e downsell das campanhas da CA07
     (input.sales || []).forEach(function (v) {
       var cl = classify(v);
       if (!cl) return;
+      var acc = cl.ch === 'meta' ? metaAccount(v.campaign, v.term, v.content) : cl.ch;
       if (cl.kind === 'mpi') {
-        salesBy[cl.ch].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, net: v.net, gross: v.gross });
+        salesBy[acc].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, net: v.net, gross: v.gross });
       } else {
-        var src = cl.ch === 'meta' ? 'm' : 'g', k = v.date + '\u0001' + cl.k + '\u0001' + src;
-        var o = ob[k] || (ob[k] = { d: v.date, k: cl.k, src: src, s: 0, r: 0, g: 0 });
+        var src = acc === 'ca07' ? 'c7' : cl.ch === 'meta' ? 'm' : 'g', k = v.date + '\u0001' + cl.k + '\u0001' + src, box = acc === 'ca07' ? ob7 : ob;
+        var o = box[k] || (box[k] = { d: v.date, k: cl.k, src: src, s: 0, r: 0, g: 0 });
         o.s += 1; o.r += v.net; o.g += v.gross;
         // order bump, upsell e downsell vêm com a mesma UTM da compra do MPI: vão também para a campanha › conjunto › anúncio
-        if (cl.k === 'lastro' || cl.k === 'lastro_ds') upsBy[cl.ch].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, ds: cl.k === 'lastro_ds', r: v.net });
-        else bumpsBy[cl.ch].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, r: v.net });
+        if (cl.k === 'lastro' || cl.k === 'lastro_ds') upsBy[acc].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, ds: cl.k === 'lastro_ds', r: v.net });
+        else bumpsBy[acc].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, r: v.net });
       }
     });
-    var obDaily = Object.keys(ob).sort().map(function (k) { var o = ob[k]; return { d: o.d, k: o.k, src: o.src, s: o.s, r: round2(o.r), g: round2(o.g) }; });
+    function obList(m) { return Object.keys(m).sort().map(function (k) { var o = m[k]; return { d: o.d, k: o.k, src: o.src, s: o.s, r: round2(o.r), g: round2(o.g) }; }); }
+    // CA07: mesmo cálculo da Meta (imposto, atribuição pela UTM, order bump e upsell por linha), em separado
+    var ca07 = buildSource(ca07Traffic, null, salesBy.ca07, true, upsBy.ca07, bumpsBy.ca07);
+    ca07.ob = { daily: obList(ob7) };
+    ca07.tab = CFG.CA07_TAB;
+    if (input.ca07Error) ca07.erro = String(input.ca07Error).slice(0, 300);
     return {
       generatedAt: now.toISOString().replace(/\.\d{3}Z$/, 'Z'),
       generatedAtBR: fmtBRDateTime(now),
@@ -291,7 +326,8 @@
       product: 'MPI',
       meta: buildSource(metaTraffic, null, salesBy.meta, true, upsBy.meta, bumpsBy.meta),
       google: buildSource(googleTraffic, googleDaily, salesBy.google, false, upsBy.google, bumpsBy.google),
-      ob: { daily: obDaily }
+      ob: { daily: obList(ob) },
+      ca07: ca07
     };
   }
   function fmtBRDateTime(d) {
@@ -369,13 +405,24 @@
       return chunk(r0, r1);
     }
     var meta = payloadSheets(await call('get_spreadsheet', { spreadsheetId: CFG.TRAFFIC_ID, fields: ['sheets.properties.title', 'sheets.properties.gridProperties.rowCount'] }));
-    var tRows = 0; meta.forEach(function (s) { if (s.properties && s.properties.title === CFG.TRAFFIC_TAB) tRows = s.properties.gridProperties.rowCount; });
+    var tRows = 0, cRows = 0;
+    meta.forEach(function (s) {
+      if (!s.properties) return;
+      if (s.properties.title === CFG.TRAFFIC_TAB) tRows = s.properties.gridProperties.rowCount;
+      if (s.properties.title === CFG.CA07_TAB) cRows = s.properties.gridProperties.rowCount;
+    });
     var sm = payloadSheets(await call('get_spreadsheet', { spreadsheetId: CFG.SALES_ID, fields: ['sheets.properties.title', 'sheets.properties.gridProperties.rowCount'] }));
     var sRows = 0; sm.forEach(function (s) { if (s.properties && s.properties.title === CFG.SALES_TAB) sRows = s.properties.gridProperties.rowCount; });
     if (!tRows) throw new Error('Aba "' + CFG.TRAFFIC_TAB + '" não encontrada na planilha de tráfego.');
     if (!sRows) throw new Error('Aba "' + CFG.SALES_TAB + '" não encontrada na planilha de vendas.');
     var TCH = 2500, SCH = 4000, tasks = [], tParts = [], sParts = [];
     for (var a = 2; a <= tRows; a += TCH) (function (a, b) { tasks.push(function () { return rowsOf(CFG.TRAFFIC_ID, CFG.TRAFFIC_TAB, 'A', 'K', a, b).then(function (v) { tParts.push({ a: a, v: v }); }); }); })(a, Math.min(tRows, a + TCH - 1));
+    // aba da CA07 (com o cabeçalho, para conferir o formato). Opcional: se faltar ou falhar, o resto segue e a aba CA07 avisa
+    var cParts = [], ca07Error = cRows ? '' : 'a aba "' + CFG.CA07_TAB + '" não existe na planilha de tráfego';
+    for (var c = 1; c <= cRows; c += TCH) (function (a, b) { tasks.push(function () {
+      return rowsOf(CFG.TRAFFIC_ID, CFG.CA07_TAB, 'A', 'K', a, b).then(function (v) { cParts.push({ a: a, v: v }); })
+        .catch(function (e) { if (e && FATAL[e.code]) throw e; ca07Error = (e && e.message) || String(e); });
+    }); })(c, Math.min(cRows, c + TCH - 1));
     var start = Math.max(2, Math.min(CFG.SALES_START_ROW, sRows));
     // cada bloco lê as colunas E..O (data, valores, UTMs) e logo em seguida a coluna A (produto) das MESMAS linhas,
     // para o produto ficar com a venda certa; nome/e-mail/WhatsApp (B..D) nunca são lidos
@@ -409,7 +456,15 @@
         sales.push({ prod: A[0], date: date, gross: num(E[1]), net: num(E[3]), src: E[5], med: E[6], content: txt(E[7]), term: txt(E[8]), campaign: txt(E[9]) });
       }
     });
-    return { traffic: traffic, sales: sales, via: 'conector Google Sheets' };
+    var ca07 = null;
+    if (!ca07Error) {
+      cParts.sort(function (x, y) { return x.a - y.a; });
+      var cRowsAll = []; cParts.forEach(function (p) { p.v.forEach(function (r) { cRowsAll.push(r); }); });
+      var head = cRowsAll.shift() || [];
+      if (cRowsAll.length && !(/campaign/i.test(txt(head[0])) && /date|data/i.test(txt(head[8])))) ca07Error = 'a aba "' + CFG.CA07_TAB + '" não está no formato do extrator';
+      else { ca07 = []; cRowsAll.forEach(function (r) { if (r && r.length) ca07.push(r.slice(0, 9).concat([r[10] == null ? '' : r[10]])); }); }
+    }
+    return { traffic: traffic, sales: sales, ca07: ca07, ca07Error: ca07Error, via: 'conector Google Sheets' };
   }
 
   /* ---------------- canal 2 = Google Visualization (navegador com login Google) ---------------- */
@@ -441,30 +496,49 @@
   function needIds() {
     if (!CFG.TRAFFIC_ID || !CFG.SALES_ID) throw new Error('esta cópia do dashboard não tem os IDs das planilhas (config.local.json). Monte de novo com o build.py');
   }
-  // tabelas do Google Visualization (tráfego e vendas) -> linhas que o build() lê. Usado aqui e no GitHub (scripts/publicar.js).
-  function fromGviz(tt, st) {
-    var traffic = (tt.rows || []).map(function (r) {
+  function trafficRows(t) {
+    return ((t && t.rows) || []).map(function (r) {
       var c = r.c || [];
       return [cellVal(c[0]), cellVal(c[1]), cellVal(c[2]), cellVal(c[3]), cellVal(c[4]), cellVal(c[5]), cellVal(c[6]), cellVal(c[7]), cellVal(c[8], true), cellVal(c[9])];
     });
+  }
+  // quando a aba pedida não existe, o Google Visualization devolve a 1ª aba da planilha: confere o cabeçalho do extrator
+  function isTrafficTable(t) {
+    var c = (t && t.cols) || [];
+    return c.length >= 9 && /campaign/i.test(txt(c[0] && c[0].label)) && /date|data/i.test(txt(c[8] && c[8].label));
+  }
+  // tabelas do Google Visualization (tráfego, vendas e, se veio, a aba da CA07) -> linhas que o build() lê.
+  // Usado aqui e no GitHub (scripts/publicar.js). ct = tabela da CA07 ou { erro } quando a leitura dela falhou.
+  function fromGviz(tt, st, ct) {
+    var traffic = trafficRows(tt);
     var sales = (st.rows || []).map(function (r) {
       var c = r.c || [];
       var date = isoDate(cellVal(c[1], true)) || isoDate(cellVal(c[9], true));
       return { prod: cellVal(c[0]), date: date, gross: num(cellVal(c[2])), net: num(cellVal(c[3])), src: cellVal(c[4]), med: cellVal(c[5]),
         content: txt(cellVal(c[6])), term: txt(cellVal(c[7])), campaign: txt(cellVal(c[8])) };
     });
-    return { traffic: traffic, sales: sales };
+    var out = { traffic: traffic, sales: sales };
+    if (ct !== undefined) {
+      if (ct && ct.erro) { out.ca07 = null; out.ca07Error = String(ct.erro); }
+      else if (!isTrafficTable(ct)) { out.ca07 = null; out.ca07Error = 'a aba "' + CFG.CA07_TAB + '" não foi encontrada na planilha de tráfego'; }
+      else out.ca07 = trafficRows(ct);
+    }
+    return out;
+  }
+  // consulta de uma aba de tráfego do extrator; a coluna K (vídeo 3 s) só existe depois que o extrator passa a gravá-la, sem ela lê A..I
+  function gvizTraffic(tab) {
+    return gviz(CFG.TRAFFIC_ID, tab, CFG.GVIZ_TRAFFIC)
+      .catch(function (e) { if (!/NO_COLUMN/.test(String(e && e.message))) throw e; return gviz(CFG.TRAFFIC_ID, tab, CFG.GVIZ_TRAFFIC_SEM_K); });
   }
   async function viaGviz(onProgress) {
     needIds();
-    var step = 0; function tick() { step++; if (onProgress) onProgress(step, 2); }
-    // a coluna K (vídeo 3 s) só existe depois que o extrator passa a gravá-la; sem ela, lê A..I
-    var tT = gviz(CFG.TRAFFIC_ID, CFG.TRAFFIC_TAB, CFG.GVIZ_TRAFFIC)
-      .catch(function (e) { if (!/NO_COLUMN/.test(String(e && e.message))) throw e; return gviz(CFG.TRAFFIC_ID, CFG.TRAFFIC_TAB, CFG.GVIZ_TRAFFIC_SEM_K); })
-      .then(function (t) { tick(); return t; });
+    var step = 0; function tick() { step++; if (onProgress) onProgress(step, 3); }
+    var tT = gvizTraffic(CFG.TRAFFIC_TAB).then(function (t) { tick(); return t; });
     var sT = gviz(CFG.SALES_ID, CFG.SALES_TAB, CFG.GVIZ_SALES).then(function (t) { tick(); return t; });
-    var tt = await tT, st = await sT;
-    var out = fromGviz(tt, st);
+    // a CA07 é opcional: se a leitura dela falhar, o resto da atualização segue e a aba CA07 mostra o motivo
+    var cT = gvizTraffic(CFG.CA07_TAB).then(function (t) { tick(); return t; }, function (e) { tick(); return { erro: (e && e.message) || String(e) }; });
+    var tt = await tT, st = await sT, ct = await cT;
+    var out = fromGviz(tt, st, ct);
     out.via = 'Google Planilhas (login do navegador)';
     return out;
   }
