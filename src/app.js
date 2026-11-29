@@ -360,10 +360,13 @@
       '<div class="s">Vendas ' + int(d.sales) + ' · Fat. ' + brl0(d.rev) + '</div>');
   }
   // barras de investimento e faturamento lado a lado + linha de ROAS (Micro e V2)
-  function chartSpendRev(host, series) {
+  // opts.roasAll (Otimização V2): a linha é o ROAS c/OB+Up = (faturamento + order bump + upsell + downsell do dia) ÷ investimento;
+  // as barras verdes continuam com o faturamento só do MPI
+  function chartSpendRev(host, series, opts) {
     if (!series.length) { host.innerHTML = '<div class="empty">Sem dados no período pra este item.</div>'; return; }
+    const all = !!(opts && opts.roasAll), rl = all ? 'ROAS c/OB+Up' : 'ROAS', roOf = b => dv(b.rev + (all ? b.extra || 0 : 0), b.spend);
     const W = 780, H = 250, pl = 48, pr = 44, pt = 14, pb = 28, pw = W - pl - pr, ph = H - pt - pb, base = pt + ph;
-    const maxRS = Math.max(1, ...series.map(b => Math.max(b.spend, b.rev))), ro = series.map(b => dv(b.rev, b.spend)), maxRo = Math.max(1, ...ro);
+    const maxRS = Math.max(1, ...series.map(b => Math.max(b.spend, b.rev))), ro = series.map(roOf), maxRo = Math.max(1, ...ro);
     const n = series.length || 1, gw = pw / n, bw = Math.max(2, Math.min(16, gw * 0.34));
     let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Investimento, faturamento e ROAS">' + gridLines(W, pl, pr, pt, ph, f => brl0(maxRS * f), f => one(maxRo * f));
     const y1 = base - ph * clamp01(1 / maxRo); s += '<line class="be" x1="' + pl + '" y1="' + f1(y1) + '" x2="' + (W - pr) + '" y2="' + f1(y1) + '"/>';
@@ -377,9 +380,10 @@
     pts.forEach(p => { s += '<circle cx="' + f1(p[0]) + '" cy="' + f1(p[1]) + '" r="2.6" fill="' + COL.gold + '"/>'; });
     xticks(series.length).forEach(i => { s += '<text class="ax" x="' + f1(pl + gw * i + gw / 2) + '" y="' + (H - 7) + '" text-anchor="middle">' + series[i].label + '</text>'; });
     s += hitBands(series.length, pl, gw, pt, ph) + '</svg>';
-    host.innerHTML = '<div class="chart">' + s + '</div>' + legendHTML([{ c: 'rgba(91,157,255,.6)', t: 'Investimento' }, { c: 'rgba(35,194,134,.6)', t: 'Faturamento' }, { c: COL.gold, t: 'ROAS', line: 1 }], '<span style="color:var(--muted2)">tracejado = break-even</span>');
+    host.innerHTML = '<div class="chart">' + s + '</div>' + legendHTML([{ c: 'rgba(91,157,255,.6)', t: 'Investimento' }, { c: 'rgba(35,194,134,.6)', t: all ? 'Faturamento (só MPI)' : 'Faturamento' }, { c: COL.gold, t: rl, line: 1 }], '<span style="color:var(--muted2)">tracejado = break-even</span>');
     bindHits(host, series, b => '<div class="d">' + b.label + '</div>' + tr('Investimento', COL.meta, brlx(b.spend)) + tr('Faturamento', COL.grn2, brl0(b.rev)) +
-      '<div class="s">Vendas ' + int(b.sales) + ' · ROAS ' + rf(dv(b.rev, b.spend)) + '</div>');
+      (all ? tr('OB + upsell', COL.gold2, brl0(b.extra || 0)) + tr('ROAS c/OB+Up', COL.gold, rf(roOf(b))) : '') +
+      '<div class="s">Vendas ' + int(b.sales) + ' · ROAS ' + (all ? 'só MPI ' : '') + rf(dv(b.rev, b.spend)) + '</div>');
   }
 
   /* ------------------------------------------------------------------
@@ -1028,8 +1032,8 @@
     const scope = base.filter(x => (V.sel.c == null || x.campaign === V.sel.c) && (V.sel.s == null || x.adset === V.sel.s) && (V.sel.a == null || x.ad === V.sel.a));
     const agg = node('', ''); scope.forEach(x => add(agg, x));
     P('kpi').innerHTML = v2Kpis(I, v2Metrics(agg));
-    const days = byDate(scope).map(d => ({ date: d.date, label: ddmm(d.date), spend: d.spend, rev: d.rev, sales: d.sales }));
-    if (days.length) chartSpendRev(P('daily'), days); else P('daily').innerHTML = '<div class="empty">Sem dados no período.</div>';
+    const days = byDate(scope).map(d => ({ date: d.date, label: ddmm(d.date), spend: d.spend, rev: d.rev, sales: d.sales, extra: d.extra }));
+    if (days.length) chartSpendRev(P('daily'), days, { roasAll: true }); else P('daily').innerHTML = '<div class="empty">Sem dados no período.</div>';
     const campG = v2Group(base, 0);
     v2Table(I, P('tc'), 'Campanhas', 'clique numa linha p/ filtrar tudo · clique de novo p/ limpar', campG, 0);
     v2Lines(I, P('lc'), campG, 0);
@@ -1327,7 +1331,7 @@
   function v2Section(I, tabId, intro) {
     const p = I.p, lin = 'métrica no seletor <b>Linhas</b> acima (ROAS c/OB+Up · Vendas · Faturamento) · top 8 por gasto · clique na legenda p/ filtrar';
     return '<section class="panel" id="tab-' + tabId + '" hidden><div id="' + p + '-wrap">' + (intro || '') + '<div class="v2bar"><div class="v2f" id="' + p + '-filters"></div><div class="crumbs"><span class="lab">Filtro ativo:</span> <span id="' + p + '-crumb"></span></div></div>' +
-      '<div class="fgrid"><div class="kcol" id="' + p + '-kpi"></div><div class="ccol">' + card('Combinação diária', 'barras = investimento (azul) + faturamento (verde) · linha dourada = ROAS · reage 100% ao item filtrado · inclui hoje', '<div id="' + p + '-daily"></div>') + '</div></div>' +
+      '<div class="fgrid"><div class="kcol" id="' + p + '-kpi"></div><div class="ccol">' + card('Combinação diária', 'barras = investimento (azul) + faturamento só do MPI (verde) · linha dourada = <b>ROAS c/OB+Up</b> (faturamento + order bump + upsell + downsell ÷ investimento) · reage 100% ao item filtrado · inclui hoje', '<div id="' + p + '-daily"></div>') + '</div></div>' +
       '<div id="' + p + '-tc"></div>' + card('Evolução diária · por campanha', lin + ' · passe o mouse p/ ver todas as métricas do dia · inclui hoje · <b>ROAS c/OB+Up</b> = (faturamento + order bump + upsell + downsell do dia) ÷ gasto', '<div id="' + p + '-lc"></div>') +
       '<div id="' + p + '-ts"></div>' + card('Evolução diária · por conjunto/grupo', lin, '<div id="' + p + '-ls"></div>') +
       '<div id="' + p + '-ta"></div>' + card('Evolução diária · por anúncio', lin, '<div id="' + p + '-la"></div>') +
