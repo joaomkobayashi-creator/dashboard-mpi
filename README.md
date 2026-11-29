@@ -3,11 +3,15 @@
 **Endereço:** https://joaomkobayashi-creator.github.io/dashboard-mpi/
 
 Dashboard de performance do funil MPI (Meta e Google), com as abas Visão Geral, Consolidado, Meta Ads, CA07,
-Google / YouTube, Otimização V2, Criativos, Otimização Micro, Ciclo do Mês e Histórico.
+Google / YouTube, Otimização V2, Otimização V2 · CA07, Criativos, Otimização Micro, Ciclo do Mês e Histórico.
 
-A aba **CA07** mostra só as campanhas da conta de anúncios CA07 (Meta). O investimento e as métricas vêm da aba
-`MPI | META | CA07` da planilha de tráfego. As vendas vêm da planilha de vendas, pela UTM das campanhas dessa conta.
-Esses números ficam só na aba CA07. As outras abas continuam com a conta principal (aba `MPI | META`) e o Google.
+As abas **CA07** e **Otimização V2 · CA07** mostram só as campanhas da conta de anúncios CA07 (Meta). O investimento
+e as métricas vêm da aba `MPI | META | CA07` da planilha de tráfego. As vendas vêm da planilha de vendas, pela UTM das
+campanhas dessa conta. Esses números ficam só nessas duas abas. As outras abas continuam com a conta principal
+(aba `MPI | META`) e o Google.
+
+Nos gráficos de linha das duas Otimizações V2, o ROAS por dia é o **ROAS c/OB+Up**: faturamento + order bump +
+upsell + downsell do dia, dividido pelo gasto.
 
 ## Como os números se atualizam
 
