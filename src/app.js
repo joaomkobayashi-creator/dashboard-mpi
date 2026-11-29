@@ -51,6 +51,7 @@
     tree: { meta: { sort: { k: 'rev', rev: false }, exp: {}, init: false }, google: { sort: { k: 'rev', rev: false }, exp: {}, init: false }, ca07: { sort: { k: 'spend', rev: false }, exp: {}, init: false } },
     micro: { sel: { c: null, s: null, a: null }, exp: {} },
     v2: { sel: { c: null, s: null, a: null }, ch: 'geral', lm: 'roas', sort: { 0: { k: 'spend', rev: false }, 1: { k: 'spend', rev: false }, 2: { k: 'spend', rev: false } } },
+    v2c7: { sel: { c: null, s: null, a: null }, ch: 'ca07', lm: 'roas', sort: { 0: { k: 'spend', rev: false }, 1: { k: 'spend', rev: false }, 2: { k: 'spend', rev: false } } },
     histWeeks: 8,
     cri: { ch: 'geral', sort: { k: 'spend', rev: false }, hsort: { k: 'hook', rev: false }, minImp: 1000 }
   };
@@ -59,7 +60,7 @@
   const PRESETS = [['hoje', 'Hoje'], ['ontem', 'Ontem'], ['mes', 'Este mês'], ['7d', '7 dias'], ['30d', '30 dias'], ['90d', '90 dias'], ['tudo', 'Tudo']];
   const TABS = [
     ['geral', 'Visão Geral', ''], ['consolidado', 'Consolidado', '📊'], ['meta', 'Meta Ads', 'dot:' + COL.meta], ['ca07', 'CA07', 'dot:' + COL.violet], ['google', 'Google / YouTube', 'dot:' + COL.goog],
-    ['v2', 'Otimização V2', '⚡'], ['criativos', 'Criativos', '🎬'], ['micro', 'Otimização Micro', '🔬'], ['ciclo', 'Ciclo do Mês', '📉'], ['historico', 'Histórico', '📅']
+    ['v2', 'Otimização V2', '⚡'], ['v2c7', 'Otimização V2 · CA07', '⚡'], ['criativos', 'Criativos', '🎬'], ['micro', 'Otimização Micro', '🔬'], ['ciclo', 'Ciclo do Mês', '📉'], ['historico', 'Histórico', '📅']
   ];
   const METS = ['spend', 'spendRaw', 'impr', 'clicks', 'lpv', 'checkout', 'sales', 'rev', 'gross'];
   const INVEST_GOAL = 250000;
@@ -831,11 +832,18 @@
      Otimização V2 (100% filtrável)
   ------------------------------------------------------------------ */
   const V2PAL = ['#5fe3b0', '#e8b64a', '#5b9dff', '#f2637e', '#a99bf7', '#f4a93b', '#34d399', '#67e8f9', '#fb923c', '#c084fc'];
-  const V2LM = [['roas', 'ROAS'], ['sales', 'Vendas'], ['rev', 'Faturamento']];
-  const v2Val = d => { if (!(d.spend > 0)) return null; const m = ST.v2.lm; return m === 'sales' ? d.sales : m === 'rev' ? d.rev : d.rev / d.spend; };
-  const v2Fmt = v => { if (v == null) return '—'; const m = ST.v2.lm; return m === 'sales' ? int(v) : m === 'rev' ? brl0(v) : rf(v); };
-  const v2Axis = v => { const m = ST.v2.lm; return m === 'sales' ? int(Math.round(v)) : m === 'rev' ? brl0(v) : one(v); };
-  const v2Label = () => (ST.v2.lm === 'sales' ? 'Vendas' : ST.v2.lm === 'rev' ? 'Faturamento' : 'ROAS');
+  // linhas por dia: ROAS c/OB+Up = (faturamento + order bump + upsell + downsell do dia) ÷ gasto, que é como as campanhas são otimizadas
+  const V2LM = [['roas', 'ROAS c/OB+Up'], ['sales', 'Vendas'], ['rev', 'Faturamento']];
+  const v2Val = (V, d) => { if (!(d.spend > 0)) return null; const m = V.lm; return m === 'sales' ? d.sales : m === 'rev' ? d.rev : (d.rev + (d.extra || 0)) / d.spend; };
+  const v2Fmt = (V, v) => { if (v == null) return '—'; const m = V.lm; return m === 'sales' ? int(v) : m === 'rev' ? brl0(v) : rf(v); };
+  const v2Axis = (V, v) => { const m = V.lm; return m === 'sales' ? int(Math.round(v)) : m === 'rev' ? brl0(v) : one(v); };
+  const v2Label = V => (V.lm === 'sales' ? 'Vendas' : V.lm === 'rev' ? 'Faturamento' : 'ROAS c/OB+Up');
+  // duas Otimizações V2 com as mesmas telas: a principal (conta principal da Meta + Google) e a da CA07.
+  // Cada uma tem o próprio estado (V: filtro, seletor de linhas, ordenação) e os próprios elementos (p = prefixo dos ids).
+  const V2I = {
+    main: { p: 'v2', V: ST.v2, canal: true, inv: 'Meta c/ imposto + Google s/', rows: () => ST.META.grain.concat(ST.GOOG.grain) },
+    c7: { p: 'v7', V: ST.v2c7, canal: false, inv: 'CA07 · Meta c/ imposto', rows: () => ST.CA07.grain }
+  };
   // hook rate = reproduções de vídeo de 3 s ÷ impressões (só onde há dado de vídeo; sem reprodução = criativo sem vídeo)
   const hookOf = (vv, imv) => (imv > 0 && vv > 0 ? vv / imv * 100 : null);
   function v2Metrics(n) { return adMetrics(n); }
@@ -858,17 +866,17 @@
       add(o, x); o.rows.push(x); });
     return Object.keys(g).map(k => g[k]).sort((a, b) => b.spend - a.spend);
   }
-  const v2IsSel = (o, lvl) => { const s = ST.v2.sel; return lvl === 0 ? s.c === o.c : lvl === 1 ? s.c === o.c && s.s === o.s : s.c === o.c && s.s === o.s && s.a === o.a; };
-  function v2Pick(lvl, o) {
-    const s = ST.v2.sel;
-    if (lvl === 0) ST.v2.sel = s.c === o.c ? { c: null, s: null, a: null } : { c: o.c, s: null, a: null };
-    else if (lvl === 1) ST.v2.sel = s.c === o.c && s.s === o.s ? { c: o.c, s: null, a: null } : { c: o.c, s: o.s, a: null };
-    else ST.v2.sel = s.c === o.c && s.s === o.s && s.a === o.a ? { c: o.c, s: o.s, a: null } : { c: o.c, s: o.s, a: o.a };
-    renderV2(curRange());
+  const v2IsSel = (V, o, lvl) => { const s = V.sel; return lvl === 0 ? s.c === o.c : lvl === 1 ? s.c === o.c && s.s === o.s : s.c === o.c && s.s === o.s && s.a === o.a; };
+  function v2Pick(I, lvl, o) {
+    const V = I.V, s = V.sel;
+    if (lvl === 0) V.sel = s.c === o.c ? { c: null, s: null, a: null } : { c: o.c, s: null, a: null };
+    else if (lvl === 1) V.sel = s.c === o.c && s.s === o.s ? { c: o.c, s: null, a: null } : { c: o.c, s: o.s, a: null };
+    else V.sel = s.c === o.c && s.s === o.s && s.a === o.a ? { c: o.c, s: o.s, a: null } : { c: o.c, s: o.s, a: o.a };
+    renderV2(I, curRange());
   }
-  function v2Kpis(m) {
+  function v2Kpis(I, m) {
     const lucro = m.lucro;
-    let h = '<div class="hero"><div class="l">Investimento <small>(Meta c/ imposto + Google s/)</small></div><div class="v">' + brl(m.spend) + '</div><div class="f"><span>ROAS <b>' + (m.roas != null ? rf(m.roas) : '—') + '</b></span><span>Vendas <b>' + int(m.sales) + '</b></span></div></div>';
+    let h = '<div class="hero"><div class="l">Investimento <small>(' + I.inv + ')</small></div><div class="v">' + brl(m.spend) + '</div><div class="f"><span>ROAS <b>' + (m.roas != null ? rf(m.roas) : '—') + '</b></span><span>Vendas <b>' + int(m.sales) + '</b></span></div></div>';
     h += kcard('', 'CPM', m.cpm != null ? brl(m.cpm) : '—', subRow('CTR', m.ctr != null ? pct(m.ctr) : '—') + subRow('CPC', m.cpc != null ? brl(m.cpc) : '—'));
     h += kcard('', 'Conv. página <small>(clique→venda)</small>', m.convPag != null ? pct(m.convPag) : '—', subRow('Connect <small>(LPV/clique)</small>', m.connect != null ? pct(m.connect) : '—') + subRow('Tx checkout <small>(LPV→chk)</small>', m.txchk != null ? pct(m.txchk) : '—'));
     h += kcard('hl', 'Faturamento', brl0(m.rev), subRow('Ticket médio', m.ticket != null ? brl(m.ticket) : '—') + subRow('Lucro c/ OB+Up', '<span class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</span>'));
@@ -881,10 +889,11 @@
       '<div class="mbar"><span style="width:' + bw.toFixed(0) + '%;background:' + bc + '"></span></div>');
     return h;
   }
-  const byDate = rows => { const bd = {}; rows.forEach(x => { const o = bd[x.date] || (bd[x.date] = { date: x.date, spend: 0, rev: 0, sales: 0 }); o.spend += x.spend; o.rev += x.rev; o.sales += x.sales; }); return Object.keys(bd).sort().map(d => bd[d]); };
-  function v2Lines(host, groups, lvl) {
+  // extra = order bump + upsell + downsell do dia (valores reais das linhas, pela UTM): base do ROAS c/OB+Up das linhas
+  const byDate = rows => { const bd = {}; rows.forEach(x => { const o = bd[x.date] || (bd[x.date] = { date: x.date, spend: 0, rev: 0, sales: 0, extra: 0 }); o.spend += x.spend; o.rev += x.rev; o.sales += x.sales; o.extra += extraOf(x); }); return Object.keys(bd).sort().map(d => bd[d]); };
+  function v2Lines(I, host, groups, lvl) {
     if (!host) return;
-    const s0 = ST.v2.sel, isRoas = ST.v2.lm === 'roas';
+    const V = I.V, s0 = V.sel, isRoas = V.lm === 'roas';
     let sub = groups;
     if (lvl === 0 && s0.c != null) sub = groups.filter(g => g.c === s0.c);
     else if (lvl === 1 && s0.s != null) sub = groups.filter(g => g.c === s0.c && g.s === s0.s);
@@ -894,31 +903,33 @@
     const dset = {}; top.forEach(g => g.series.forEach(d => { if (d.spend > 0) dset[d.date] = 1; }));
     const dates = Object.keys(dset).sort();
     if (!dates.length) { host.innerHTML = '<div class="empty">Sem dados no período p/ traçar as linhas.</div>'; return; }
-    let maxV = isRoas ? 1 : 0; top.forEach(g => g.series.forEach(d => { const v = v2Val(d); if (v != null && v > maxV) maxV = v; })); if (maxV <= 0) maxV = 1;
-    const W = 820, H = 240, pl = ST.v2.lm === 'rev' ? 56 : 44, pr = 14, pt = 14, pb = 26, pw = W - pl - pr, ph = H - pt - pb, base = pt + ph, n = dates.length;
+    let maxV = isRoas ? 1 : 0; top.forEach(g => g.series.forEach(d => { const v = v2Val(V, d); if (v != null && v > maxV) maxV = v; })); if (maxV <= 0) maxV = 1;
+    const W = 820, H = 240, pl = V.lm === 'rev' ? 56 : 44, pr = 14, pt = 14, pb = 26, pw = W - pl - pr, ph = H - pt - pb, base = pt + ph, n = dates.length;
     const xf = i => pl + (n > 1 ? pw / (n - 1) * i : pw / 2), yf = v => base - ph * clamp01(v / maxV);
-    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="' + v2Label() + ' por dia">' + gridLines(W, pl, pr, pt, ph, f => v2Axis(maxV * f), null);
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="' + v2Label(V) + ' por dia">' + gridLines(W, pl, pr, pt, ph, f => v2Axis(V, maxV * f), null);
     if (isRoas && maxV >= 1) { const yb = base - ph * (1 / maxV); s += '<line class="be" x1="' + pl + '" y1="' + f1(yb) + '" x2="' + (W - pr) + '" y2="' + f1(yb) + '"/>'; }
     top.forEach((g, gi) => { const c = V2PAL[gi % V2PAL.length], pts = [];
-      dates.forEach((dt, i) => { const d = g.map[dt], v = d ? v2Val(d) : null; if (v != null) pts.push([xf(i), yf(v)]); });
+      dates.forEach((dt, i) => { const d = g.map[dt], v = d ? v2Val(V, d) : null; if (v != null) pts.push([xf(i), yf(v)]); });
       if (pts.length > 1) s += '<path d="' + pathOf(pts) + '" fill="none" stroke="' + c + '" stroke-width="2" opacity=".92"/>';
       pts.forEach(p => { s += '<circle cx="' + f1(p[0]) + '" cy="' + f1(p[1]) + '" r="2.1" fill="' + c + '"/>'; }); });
     xticks(n).forEach(i => { s += '<text class="ax" x="' + f1(xf(i)) + '" y="' + (H - 8) + '" text-anchor="middle">' + ddmm(dates[i]) + '</text>'; });
     const band = n > 1 ? pw / (n - 1) : pw;
     dates.forEach((dt, i) => { let x0 = xf(i) - band / 2; if (x0 < pl) x0 = pl; s += '<rect class="hit" data-i="' + i + '" x="' + f1(x0) + '" y="' + pt + '" width="' + f1(band) + '" height="' + ph + '" fill="transparent" pointer-events="all"/>'; });
     s += '</svg>';
-    const legend = top.map((g, gi) => { const nm = !solo && g.name.length > 36 ? g.name.slice(0, 34) + '…' : g.name;
-      return '<button type="button" class="leg' + (v2IsSel(g, lvl) ? ' on' : '') + '" data-key="' + encodeURIComponent(g.key) + '" title="' + esc(g.name) + '"><span class="dot" style="background:' + V2PAL[gi % V2PAL.length] + '"></span>' + esc(nm) + '</button>'; }).join('');
-    host.innerHTML = '<div class="chart">' + s + '</div><div class="clegend left"><span class="metnote">linha = <b>' + v2Label() + '/dia</b></span>' + legend + '</div>';
+    // nomes longos mostram o fim (o começo costuma ser igual em todas as campanhas: MPI | E4-VEN | ALL | …); o nome inteiro fica no título
+    const legend = top.map((g, gi) => { const nm = !solo && g.name.length > 36 ? '…' + g.name.slice(-34) : g.name;
+      return '<button type="button" class="leg' + (v2IsSel(V, g, lvl) ? ' on' : '') + '" data-key="' + encodeURIComponent(g.key) + '" title="' + esc(g.name) + '"><span class="dot" style="background:' + V2PAL[gi % V2PAL.length] + '"></span>' + esc(nm) + '</button>'; }).join('');
+    host.innerHTML = '<div class="chart">' + s + '</div><div class="clegend left"><span class="metnote">linha = <b>' + v2Label(V) + '/dia</b></span>' + legend + '</div>';
     const byKey = {}; top.forEach(g => { byKey[g.key] = g; });
-    host.querySelectorAll('.leg').forEach(b => b.addEventListener('click', () => { const g = byKey[decodeURIComponent(b.getAttribute('data-key'))]; if (g) v2Pick(lvl, g); }));
+    host.querySelectorAll('.leg').forEach(b => b.addEventListener('click', () => { const g = byKey[decodeURIComponent(b.getAttribute('data-key'))]; if (g) v2Pick(I, lvl, g); }));
     host.querySelectorAll('.hit').forEach(rc => {
       rc.addEventListener('mousemove', e => { const dt = dates[+rc.getAttribute('data-i')], items = [];
-        top.forEach((g, gi) => { const d = g.map[dt]; if (d && d.spend > 0) items.push({ nm: g.name, val: v2Val(d), spend: d.spend, roas: d.rev / d.spend, sales: d.sales, rev: d.rev, col: V2PAL[gi % V2PAL.length] }); });
+        top.forEach((g, gi) => { const d = g.map[dt]; if (d && d.spend > 0) items.push({ nm: g.name, val: v2Val(V, d), spend: d.spend, roas: d.rev / d.spend, roasAll: (d.rev + d.extra) / d.spend, sales: d.sales, rev: d.rev, extra: d.extra, col: V2PAL[gi % V2PAL.length] }); });
         items.sort((a, b) => (b.val == null ? -1 : b.val) - (a.val == null ? -1 : a.val));
-        let h = '<div class="d">' + ddmm(dt) + ' · ' + v2Label() + '</div>';
+        let h = '<div class="d">' + ddmm(dt) + ' · ' + v2Label(V) + '</div>';
         if (!items.length) h += '<div class="s">sem gasto nesse dia</div>';
-        else items.forEach(it => { const nm = it.nm.length > 26 ? it.nm.slice(0, 24) + '…' : it.nm; h += tr(esc(nm), it.col, v2Fmt(it.val)) + '<div class="m">gasto ' + brlx(it.spend) + ' · ROAS ' + rf(it.roas) + ' · ' + int(it.sales) + ' vd · fat ' + brl0(it.rev) + '</div>'; });
+        else items.forEach(it => { const nm = it.nm.length > 30 ? '…' + it.nm.slice(-28) : it.nm;
+          h += tr(esc(nm), it.col, v2Fmt(V, it.val)) + '<div class="m">gasto ' + brlx(it.spend) + ' · ROAS c/OB+Up ' + rf(it.roasAll) + ' · só MPI ' + rf(it.roas) + ' · ' + int(it.sales) + ' vd · fat ' + brl0(it.rev) + (it.extra ? ' + OB/Up ' + brl0(it.extra) : '') + '</div>'; });
         tip(h, e.clientX, e.clientY); });
       rc.addEventListener('mouseleave', untip); });
   }
@@ -941,8 +952,8 @@
     ['txchk', 'Tx Chk', 'hi', (o, m) => m.txchk], ['txcpr', 'Tx Compra', 'hi', (o, m) => m.txcpr], COL_TXUP, COL_TXDS,
     COL_LUCRO
   ];
-  function v2Sorted(list, lvl) {
-    const s = ST.v2.sort[lvl], col = V2COLS.find(c => c[0] === s.k); if (!col) return list.slice();
+  function v2Sorted(V, list, lvl) {
+    const s = V.sort[lvl], col = V2COLS.find(c => c[0] === s.k); if (!col) return list.slice();
     const rows = list.map(o => { const m = v2Metrics(o); let v = col[2] === 'az' ? String(o.name || '').toLowerCase() : col[3](o, m); if (typeof v === 'number' && !isFinite(v)) v = null; return { o, v }; });
     rows.sort((a, b) => {
       if (a.v == null && b.v == null) return (b.o.spend || 0) - (a.o.spend || 0);
@@ -953,16 +964,16 @@
     });
     return rows.map(x => x.o);
   }
-  function v2Table(host, title, hint, list, lvl) {
+  function v2Table(I, host, title, hint, list, lvl) {
     if (!host) return;
     if (!list.length) { host.innerHTML = '<div class="card"><div class="ttl">' + title + '</div><div class="empty">Sem dados no período.</div></div>'; return; }
-    const ss = ST.v2.sort[lvl], shown = v2Sorted(list, lvl).slice(0, 80);
+    const V = I.V, ss = V.sort[lvl], shown = v2Sorted(V, list, lvl).slice(0, 80);
     const medC = median(shown.map(o => (o.sales > 0 ? o.spend / o.sales : null)).filter(x => x != null));
     const lvLab = ['Campanha', 'Conjunto / Grupo', 'Anúncio'][lvl];
     const head = '<thead><tr>' + V2COLS.map(c => { const on = ss.k === c[0], lab = c[0] === 'name' ? lvLab : c[1];
       return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '" title="' + esc(thTitle(c)) + '">' + lab + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
     const sortLab = ss.k === 'name' ? 'nome' : (V2COLS.find(c => c[0] === ss.k) || [, ''])[1];
-    const body = shown.map(o => { const m = v2Metrics(o), sel = v2IsSel(o, lvl), lucro = m.lucro;
+    const body = shown.map(o => { const m = v2Metrics(o), sel = v2IsSel(V, o, lvl), lucro = m.lucro;
       return '<tr class="' + (sel ? 'sel' : '') + '" data-key="' + encodeURIComponent(o.key) + '"><td><span title="' + esc(o.name) + '">' + (sel ? '● ' : '') + esc(o.name) + '</span></td>' +
         '<td>' + brlx(o.spend) + '</td><td>' + brl0(o.rev) + '</td><td>' + (m.roas != null ? pillR(m.roas) : '—') + '</td><td>' + (m.roasob != null ? pillR(m.roasob) : '—') + '</td><td>' + (m.roasobup != null ? pillR(m.roasobup) : '—') + '</td>' +
         '<td>' + int(o.sales) + '</td><td>' + int(m.up) + '</td><td>' + int(m.ds) + '</td>' +
@@ -975,52 +986,63 @@
     const note = lvl === 0 ? '<div class="foot-note">' + esc(upsNote()) + '</div>' : '';
     host.innerHTML = '<div class="card"><div class="ttl">' + title + ' <span class="hint">' + hint + '</span>' + more + '</div><div class="scroll"><table class="tbl v2tbl">' + head + '<tbody>' + body + '</tbody></table></div>' + note + '</div>';
     const byKey = {}; shown.forEach(o => { byKey[o.key] = o; });
-    host.querySelectorAll('tbody tr').forEach(tr0 => tr0.addEventListener('click', () => { const o = byKey[decodeURIComponent(tr0.getAttribute('data-key'))]; if (o) v2Pick(lvl, o); }));
-    host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'), s = ST.v2.sort[lvl]; if (s.k === k) s.rev = !s.rev; else { s.k = k; s.rev = false; } v2Table(host, title, hint, list, lvl); }));
+    host.querySelectorAll('tbody tr').forEach(tr0 => tr0.addEventListener('click', () => { const o = byKey[decodeURIComponent(tr0.getAttribute('data-key'))]; if (o) v2Pick(I, lvl, o); }));
+    host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'), s = V.sort[lvl]; if (s.k === k) s.rev = !s.rev; else { s.k = k; s.rev = false; } v2Table(I, host, title, hint, list, lvl); }));
   }
-  function renderV2(r) {
-    if (!$('v2-wrap')) return;
-    const V = ST.v2, base = ST.META.grain.concat(ST.GOOG.grain).filter(x => isISO(x.date) && inR(x.date, r) && (V.ch === 'geral' || x.channel === V.ch));
+  // avisos no topo da Otimização V2 da CA07 (os mesmos da aba CA07)
+  function renderV7Note() {
+    const host = $('v7-note'); if (!host) return;
+    const u = c7Untracked(), out = [];
+    if (ST.C7.erro) out.push(insCard('pause', '⚠️', 'Leitura', 'A aba ' + esc(ST.C7.tab) + ' não foi lida nesta atualização', esc(ST.C7.erro) + '. Os números da CA07 voltam na próxima atualização.'));
+    if (u) out.push(insCard('pause', '🔎', 'Rastreio', 'Nenhuma venda da planilha veio com a UTM destas campanhas',
+      'A CA07 já gastou <b>' + brl0(u.sp) + '</b> e teve <b>' + int(u.chk) + '</b> checkouts iniciados, mas as vendas ainda não chegaram com o nome das campanhas dela. Veja o aviso na aba CA07.'));
+    host.innerHTML = out.length ? '<div class="ins-grid" style="margin-bottom:16px">' + out.join('') + '</div>' : '';
+  }
+  function renderV2(I, r) {
+    const P = id => $(I.p + '-' + id);
+    if (!P('wrap')) return;
+    const V = I.V, base = I.rows().filter(x => isISO(x.date) && inR(x.date, r) && (!I.canal || V.ch === 'geral' || x.channel === V.ch));
     if (V.sel.c != null && !base.some(x => x.campaign === V.sel.c)) V.sel = { c: null, s: null, a: null };
     else {
       if (V.sel.s != null && !base.some(x => x.campaign === V.sel.c && x.adset === V.sel.s)) { V.sel.s = null; V.sel.a = null; }
       if (V.sel.a != null && !base.some(x => x.campaign === V.sel.c && x.adset === V.sel.s && x.ad === V.sel.a)) V.sel.a = null;
     }
-    const CH = [['geral', 'Geral'], ['meta', 'Meta'], ['google', 'Google']];
+    const CH = [['geral', 'Geral'], ['meta', 'Meta'], ['google', 'Google']], again = () => renderV2(I, curRange());
     const pl = ST.period === 'custom' ? 'Personalizado' : (PRESETS.find(p => p[0] === ST.period) || [, 'Personalizado'])[1];
     const hasSel = V.sel.c != null || V.sel.s != null || V.sel.a != null;
-    $('v2-filters').innerHTML = '<span class="h">Período <small>(filtro do topo ↑)</small>:</span><span class="v2per">' + pl + '</span>' +
-      '<span class="h sep">Canal:</span>' + CH.map(c => '<button type="button" class="pbtn' + (V.ch === c[0] ? ' on' : '') + '" data-ch="' + c[0] + '">' + c[1] + '</button>').join('') +
+    P('filters').innerHTML = '<span class="h">Período <small>(filtro do topo ↑)</small>:</span><span class="v2per">' + pl + '</span>' +
+      (I.canal ? '<span class="h sep">Canal:</span>' + CH.map(c => '<button type="button" class="pbtn' + (V.ch === c[0] ? ' on' : '') + '" data-ch="' + c[0] + '">' + c[1] + '</button>').join('') : '') +
       '<span class="h sep">Linhas:</span>' + V2LM.map(x => '<button type="button" class="pbtn' + (V.lm === x[0] ? ' on' : '') + '" data-lm="' + x[0] + '">' + x[1] + '</button>').join('') +
-      (hasSel ? '<button type="button" class="v2clr" id="v2-clear">✕ limpar filtro</button>' : '');
-    $('v2-filters').querySelectorAll('[data-ch]').forEach(b => b.addEventListener('click', () => { V.ch = b.getAttribute('data-ch'); renderV2(curRange()); }));
-    $('v2-filters').querySelectorAll('[data-lm]').forEach(b => b.addEventListener('click', () => { V.lm = b.getAttribute('data-lm'); renderV2(curRange()); }));
-    if ($('v2-clear')) $('v2-clear').addEventListener('click', () => { V.sel = { c: null, s: null, a: null }; renderV2(curRange()); });
+      (hasSel ? '<button type="button" class="v2clr" id="' + I.p + '-clear">✕ limpar filtro</button>' : '');
+    P('filters').querySelectorAll('[data-ch]').forEach(b => b.addEventListener('click', () => { V.ch = b.getAttribute('data-ch'); again(); }));
+    P('filters').querySelectorAll('[data-lm]').forEach(b => b.addEventListener('click', () => { V.lm = b.getAttribute('data-lm'); again(); }));
+    if (P('clear')) P('clear').addEventListener('click', () => { V.sel = { c: null, s: null, a: null }; again(); });
     const crumbs = ['<button type="button" class="crumb' + (V.sel.c == null ? ' cur' : '') + '" data-lvl="0">📊 Todas as campanhas</button>'];
     if (V.sel.c != null) crumbs.push('<button type="button" class="crumb' + (V.sel.s == null ? ' cur' : '') + '" data-lvl="1">' + esc(pretty(V.sel.c)) + '</button>');
     if (V.sel.s != null) crumbs.push('<button type="button" class="crumb' + (V.sel.a == null ? ' cur' : '') + '" data-lvl="2">' + esc(pretty(V.sel.s)) + '</button>');
     if (V.sel.a != null) crumbs.push('<span class="crumb cur">' + esc(pretty(V.sel.a)) + '</span>');
-    $('v2-crumb').innerHTML = crumbs.join(' <span style="color:var(--muted2)">›</span> ');
-    $('v2-crumb').querySelectorAll('button.crumb').forEach(b => b.addEventListener('click', () => { const l = +b.getAttribute('data-lvl');
-      V.sel = l === 0 ? { c: null, s: null, a: null } : l === 1 ? { c: V.sel.c, s: null, a: null } : { c: V.sel.c, s: V.sel.s, a: null }; renderV2(curRange()); }));
+    P('crumb').innerHTML = crumbs.join(' <span style="color:var(--muted2)">›</span> ');
+    P('crumb').querySelectorAll('button.crumb').forEach(b => b.addEventListener('click', () => { const l = +b.getAttribute('data-lvl');
+      V.sel = l === 0 ? { c: null, s: null, a: null } : l === 1 ? { c: V.sel.c, s: null, a: null } : { c: V.sel.c, s: V.sel.s, a: null }; again(); }));
+    if (I === V2I.c7) renderV7Note();
     const scope = base.filter(x => (V.sel.c == null || x.campaign === V.sel.c) && (V.sel.s == null || x.adset === V.sel.s) && (V.sel.a == null || x.ad === V.sel.a));
     const agg = node('', ''); scope.forEach(x => add(agg, x));
-    $('v2-kpi').innerHTML = v2Kpis(v2Metrics(agg));
+    P('kpi').innerHTML = v2Kpis(I, v2Metrics(agg));
     const days = byDate(scope).map(d => ({ date: d.date, label: ddmm(d.date), spend: d.spend, rev: d.rev, sales: d.sales }));
-    if (days.length) chartSpendRev($('v2-daily'), days); else $('v2-daily').innerHTML = '<div class="empty">Sem dados no período.</div>';
+    if (days.length) chartSpendRev(P('daily'), days); else P('daily').innerHTML = '<div class="empty">Sem dados no período.</div>';
     const campG = v2Group(base, 0);
-    v2Table($('v2-tc'), 'Campanhas', 'clique numa linha p/ filtrar tudo · clique de novo p/ limpar', campG, 0);
-    v2Lines($('v2-lc'), campG, 0);
+    v2Table(I, P('tc'), 'Campanhas', 'clique numa linha p/ filtrar tudo · clique de novo p/ limpar', campG, 0);
+    v2Lines(I, P('lc'), campG, 0);
     const conjG = v2Group(V.sel.c != null ? base.filter(x => x.campaign === V.sel.c) : base, 1);
-    v2Table($('v2-ts'), 'Conjuntos / Grupos', V.sel.c != null ? 'da campanha selecionada' : 'todos · selecione uma campanha p/ focar', conjG, 1);
-    v2Lines($('v2-ls'), conjG, 1);
+    v2Table(I, P('ts'), 'Conjuntos / Grupos', V.sel.c != null ? 'da campanha selecionada' : 'todos · selecione uma campanha p/ focar', conjG, 1);
+    v2Lines(I, P('ls'), conjG, 1);
     const adRows = V.sel.s != null ? base.filter(x => x.campaign === V.sel.c && x.adset === V.sel.s) : V.sel.c != null ? base.filter(x => x.campaign === V.sel.c) : base;
     const adG = v2Group(adRows, 2);
-    v2Table($('v2-ta'), 'Anúncios', V.sel.s != null ? 'do conjunto selecionado' : V.sel.c != null ? 'da campanha selecionada' : 'todos', adG, 2);
-    v2Lines($('v2-la'), adG, 2);
+    v2Table(I, P('ta'), 'Anúncios', V.sel.s != null ? 'do conjunto selecionado' : V.sel.c != null ? 'da campanha selecionada' : 'todos', adG, 2);
+    v2Lines(I, P('la'), adG, 2);
     const vd = {}; scope.forEach(x => { const o = vd[x.date] || (vd[x.date] = Object.assign({ date: x.date, spend: 0, rev: 0, sales: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, spendLp: 0 }, UPS0())); ['spend', 'rev', 'sales', 'impr', 'clicks', 'lpv', 'checkout'].forEach(k => { o[k] += x[k]; }); o.spendLp += spendLpOf(x); addUps(o, x); });
     const vdRows = Object.keys(vd).map(k => vd[k]), vdOB = {}; vdRows.forEach(x => { vdOB[x.date] = extraOf(x); });
-    dailyTable($('v2-dt'), vdRows, vdOB, { custos: true, upds: true });
+    dailyTable(P('dt'), vdRows, vdOB, { custos: true, upds: true });
   }
 
   /* ------------------------------------------------------------------
@@ -1301,6 +1323,16 @@
         '<div class="tlegend" id="' + p + '-tlegend"></div>' + tbl(p + '-tree', 'tree')) +
       '</section>';
   }
+  // Otimização V2: a principal e a da CA07 têm a mesma estrutura, com prefixos de id diferentes (I.p)
+  function v2Section(I, tabId, intro) {
+    const p = I.p, lin = 'métrica no seletor <b>Linhas</b> acima (ROAS c/OB+Up · Vendas · Faturamento) · top 8 por gasto · clique na legenda p/ filtrar';
+    return '<section class="panel" id="tab-' + tabId + '" hidden><div id="' + p + '-wrap">' + (intro || '') + '<div class="v2bar"><div class="v2f" id="' + p + '-filters"></div><div class="crumbs"><span class="lab">Filtro ativo:</span> <span id="' + p + '-crumb"></span></div></div>' +
+      '<div class="fgrid"><div class="kcol" id="' + p + '-kpi"></div><div class="ccol">' + card('Combinação diária', 'barras = investimento (azul) + faturamento (verde) · linha dourada = ROAS · reage 100% ao item filtrado · inclui hoje', '<div id="' + p + '-daily"></div>') + '</div></div>' +
+      '<div id="' + p + '-tc"></div>' + card('Evolução diária · por campanha', lin + ' · passe o mouse p/ ver todas as métricas do dia · inclui hoje · <b>ROAS c/OB+Up</b> = (faturamento + order bump + upsell + downsell do dia) ÷ gasto', '<div id="' + p + '-lc"></div>') +
+      '<div id="' + p + '-ts"></div>' + card('Evolução diária · por conjunto/grupo', lin, '<div id="' + p + '-ls"></div>') +
+      '<div id="' + p + '-ta"></div>' + card('Evolução diária · por anúncio', lin, '<div id="' + p + '-la"></div>') +
+      card('Visão Diária', (I.canal ? 'reage ao canal + item selecionado acima' : 'reage ao item selecionado acima') + ' · dia a dia · ROAS c/OB+Up = com order bump, upsell e downsell reais (pela UTM) · Connect/Conv.pág/Tx Chk/Tx Compra do funil · Custo/LP = gasto ÷ LPV e Custo/CHK = gasto ÷ checkout, só com o gasto da Meta · Up/DS e Tx Up/Tx DS como na tabela Campanhas', tbl(p + '-dt')) + '</div></section>';
+  }
   function shellHTML() {
     const tabs = TABS.map(t => { const ic = t[2].indexOf('dot:') === 0 ? '<span class="tdot" style="background:' + t[2].slice(4) + '"></span>' : (t[2] ? t[2] + ' ' : '');
       return '<button type="button" class="tab" data-tab="' + t[0] + '">' + ic + t[1] + '</button>'; }).join('');
@@ -1325,13 +1357,8 @@
       // Consolidado
       '<section class="panel" id="tab-consolidado" hidden><div class="cons-t">Funil consolidado <span>MPI · Meta + Google · no período selecionado</span></div><div class="cons-fun" id="cons-fun"></div><div class="cons-res" id="cons-res"></div></section>' +
       sourceSection(SRC.meta) + sourceSection(SRC.ca07) + sourceSection(SRC.google) +
-      // V2
-      '<section class="panel" id="tab-v2" hidden><div id="v2-wrap"><div class="v2bar"><div class="v2f" id="v2-filters"></div><div class="crumbs"><span class="lab">Filtro ativo:</span> <span id="v2-crumb"></span></div></div>' +
-      '<div class="fgrid"><div class="kcol" id="v2-kpi"></div><div class="ccol">' + card('Combinação diária', 'barras = investimento (azul) + faturamento (verde) · linha dourada = ROAS · reage 100% ao item filtrado · inclui hoje', '<div id="v2-daily"></div>') + '</div></div>' +
-      '<div id="v2-tc"></div>' + card('Evolução diária · por campanha', 'métrica no seletor <b>Linhas</b> acima (ROAS · Vendas · Faturamento) · top 8 por gasto · clique na legenda p/ filtrar · passe o mouse p/ ver todas as métricas do dia · inclui hoje', '<div id="v2-lc"></div>') +
-      '<div id="v2-ts"></div>' + card('Evolução diária · por conjunto/grupo', 'métrica no seletor <b>Linhas</b> acima · top 8 por gasto · clique na legenda p/ filtrar', '<div id="v2-ls"></div>') +
-      '<div id="v2-ta"></div>' + card('Evolução diária · por anúncio', 'métrica no seletor <b>Linhas</b> acima · top 8 por gasto · clique na legenda p/ filtrar', '<div id="v2-la"></div>') +
-      card('Visão Diária', 'reage ao canal + item selecionado acima · dia a dia · ROAS c/OB+Up = com order bump, upsell e downsell reais (pela UTM) · Connect/Conv.pág/Tx Chk/Tx Compra do funil · Custo/LP = gasto ÷ LPV e Custo/CHK = gasto ÷ checkout, só com o gasto da Meta · Up/DS e Tx Up/Tx DS como na tabela Campanhas', tbl('v2-dt')) + '</div></section>' +
+      // V2 (principal) e V2 da CA07
+      v2Section(V2I.main, 'v2') + v2Section(V2I.c7, 'v2c7', '<div id="v7-note"></div>') +
       // Criativos
       '<section class="panel" id="tab-criativos" hidden><div class="sec-h"><div class="sec-t">🎬 Performance de criativos <span class="hint">hook rate = reproduções de vídeo de 3 s ÷ impressões × 100 · só Meta (anúncios com vídeo) · média ponderada pelas impressões</span></div></div>' +
       '<div class="mtiles" id="cri-tiles"></div>' +
@@ -1401,7 +1428,8 @@
     safe('google', () => renderSource(SRC.google, r, p));
     safe('consolidado', () => renderConsolidado(r));
     safe('micro', () => renderMicro(r));
-    safe('v2', () => renderV2(r));
+    safe('v2', () => renderV2(V2I.main, r));
+    safe('v2c7', () => renderV2(V2I.c7, r));
     safe('criativos', () => renderCriativos(r));
   }
   function renderStatic() {
