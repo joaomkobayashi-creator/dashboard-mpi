@@ -10,6 +10,10 @@ e as métricas vêm da aba `MPI | META | CA07` da planilha de tráfego. As venda
 campanhas dessa conta. Esses números ficam só nessas duas abas. As outras abas continuam com a conta principal
 (aba `MPI | META`) e o Google.
 
+A aba **CA07** segue o modelo da Visão Geral, só com os dados da CA07. No lugar de "Meta × Google" e do comparativo
+por origem, ela mostra as campanhas da conta. No lugar da meta de R$ 250 mil, mostra o investimento da CA07 no mês,
+com o ritmo e a projeção.
+
 Nos gráficos de linha das duas Otimizações V2, o ROAS por dia é o **ROAS c/OB+Up**: faturamento + order bump +
 upsell + downsell do dia, dividido pelo gasto.
 
