@@ -45,6 +45,18 @@
       ['AD_116_CAP_VID_STORIES_40-anos-300-na-pratica', 'AD_116_CAP_VID_STORIES_40-anos-300', 'AD_116_CAP_VID_STORIES_40-anos-300-'],
       // 09/11/2026: no remarketing ("… | REMRKETING | ABO | 09-11-2026 …") a UTM veio com "— Cópia" no fim
       ['AD_739_CAR_EST_FEED-4x5_rmkt-1', 'AD_739_CAR_EST_FEED-4x5_rmkt-1 — Cópia']
+    ],
+    // Campanhas renomeadas no gerenciador (Meta). O extrator guarda os dias antigos com o nome antigo e as vendas
+    // continuam chegando com a UTM antiga (parâmetros fixos nos anúncios). Tudo o que tem o nome antigo (gasto e
+    // métricas do tráfego, vendas do MPI, order bump, upsell e downsell do Lastro) conta na campanha com o nome novo.
+    // conjuntos: [nome antigo, nome novo] dos conjuntos renomeados junto, só dentro dessa campanha.
+    // Os nomes são comparados sem diferença de maiúsculas e de espaços duplos.
+    CAMPANHA_RENOMEADA: [
+      // 02/12/2026: "… | TICKET 147 AD 116" virou "… | TICKET 147 PQUENTE" e o conjunto "… | AD_116_" virou "… |".
+      // As vendas seguem chegando com a UTM antiga (campanha e conjunto antigos)
+      { antes: 'MPI | E4-VEN | ALL | P-QUENTE | CONV | CBO | 26-11-2026 | VSL 26 | | TICKET 147 AD 116',
+        depois: 'MPI | E4-VEN | ALL | P-QUENTE | CONV | CBO | 26-11-2026 | VSL 26 |  | TICKET 147 PQUENTE',
+        conjuntos: [['20 | IG | MIX QUENTE TICKET 147 | AD_116_', '20 | IG | MIX QUENTE TICKET 147 |']] }
     ]
   };
   var SEM = 'SEM_RASTREIO';
@@ -140,6 +152,29 @@
       if (cands) for (var j = 0; j < cands.length; j++) if (preDate(cands[j].c) === pd) return [cands[j].c, cands[j].s, cands[j].a];
     }
     return [SEM, SEM, SEM];
+  }
+  // CFG.CAMPANHA_RENOMEADA -> fn(campanha, conjunto) = [campanha nova, conjunto novo] quando a campanha é um nome antigo, senão null.
+  // lists = linhas de tráfego da Meta: os nomes novos ficam com a grafia delas (espaços), para os dias não virarem outra linha.
+  function renomeadas(lists) {
+    var has = Object.prototype.hasOwnProperty, regras = {}, gc = {}, gs = {};
+    lists.forEach(function (rows) {
+      rows.forEach(function (r) {
+        var nc = norm(r.c), k = nc + '\u0001' + norm(r.s);
+        if (!has.call(gc, nc)) gc[nc] = r.c;
+        if (!has.call(gs, k)) gs[k] = r.s;
+      });
+    });
+    (CFG.CAMPANHA_RENOMEADA || []).forEach(function (x) {
+      var nd = norm(x.depois), sets = {};
+      (x.conjuntos || []).forEach(function (p) { var k = nd + '\u0001' + norm(p[1]); sets[norm(p[0])] = has.call(gs, k) ? gs[k] : p[1]; });
+      regras[norm(x.antes)] = { c: has.call(gc, nd) ? gc[nd] : x.depois, sets: sets };
+    });
+    return function (c, s) {
+      var nc = norm(c);
+      if (!has.call(regras, nc)) return null;
+      var R = regras[nc], ns = norm(s);
+      return [R.c, has.call(R.sets, ns) ? R.sets[ns] : s];
+    };
   }
 
   /* ---------------- classificação das vendas ---------------- */
@@ -274,6 +309,11 @@
   function build(input) {
     var now = input.now || new Date();
     var metaTraffic = metaRows(input.traffic), ca07Traffic = metaRows(input.ca07);
+    // campanha renomeada (CFG.CAMPANHA_RENOMEADA): os dias gravados com o nome antigo passam para o nome novo; as vendas, mais abaixo
+    var renomeia = renomeadas([metaTraffic, ca07Traffic]);
+    [metaTraffic, ca07Traffic].forEach(function (rows) {
+      rows.forEach(function (r) { var x = renomeia(r.c, r.s); if (x) { r.c = x[0]; r.s = x[1]; } });
+    });
     // venda da Meta -> conta. Vale primeiro o nome exato da campanha (conta principal, depois CA07); depois a campanha
     // renomeada (mesmo conjunto + anúncio), na mesma ordem. O que não casa com nenhuma fica na conta principal (sem rastreio).
     var hasCa07 = ca07Traffic.length > 0, ixMeta = hasCa07 ? trafficIndex(metaTraffic) : null, ixCa07 = hasCa07 ? trafficIndex(ca07Traffic) : null;
@@ -301,16 +341,19 @@
     (input.sales || []).forEach(function (v) {
       var cl = classify(v);
       if (!cl) return;
-      var acc = cl.ch === 'meta' ? metaAccount(v.campaign, v.term, v.content) : cl.ch;
+      // venda com a UTM antiga de uma campanha renomeada: conta na campanha (e no conjunto) com o nome novo
+      var vc = v.campaign, vs = v.term, rn = cl.ch === 'meta' ? renomeia(vc, vs) : null;
+      if (rn) { vc = rn[0]; vs = rn[1]; }
+      var acc = cl.ch === 'meta' ? metaAccount(vc, vs, v.content) : cl.ch;
       if (cl.kind === 'mpi') {
-        salesBy[acc].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, net: v.net, gross: v.gross });
+        salesBy[acc].push({ date: v.date, c: vc, s: vs, a: v.content, net: v.net, gross: v.gross });
       } else {
         var src = acc === 'ca07' ? 'c7' : cl.ch === 'meta' ? 'm' : 'g', k = v.date + '\u0001' + cl.k + '\u0001' + src, box = acc === 'ca07' ? ob7 : ob;
         var o = box[k] || (box[k] = { d: v.date, k: cl.k, src: src, s: 0, r: 0, g: 0 });
         o.s += 1; o.r += v.net; o.g += v.gross;
         // order bump, upsell e downsell vêm com a mesma UTM da compra do MPI: vão também para a campanha › conjunto › anúncio
-        if (cl.k === 'lastro' || cl.k === 'lastro_ds') upsBy[acc].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, ds: cl.k === 'lastro_ds', r: v.net });
-        else bumpsBy[acc].push({ date: v.date, c: v.campaign, s: v.term, a: v.content, r: v.net });
+        if (cl.k === 'lastro' || cl.k === 'lastro_ds') upsBy[acc].push({ date: v.date, c: vc, s: vs, a: v.content, ds: cl.k === 'lastro_ds', r: v.net });
+        else bumpsBy[acc].push({ date: v.date, c: vc, s: vs, a: v.content, r: v.net });
       }
     });
     function obList(m) { return Object.keys(m).sort().map(function (k) { var o = m[k]; return { d: o.d, k: o.k, src: o.src, s: o.s, r: round2(o.r), g: round2(o.g) }; }); }
