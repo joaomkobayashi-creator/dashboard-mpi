@@ -17,6 +17,12 @@ com o ritmo e a projeção.
 Nos gráficos de linha das duas Otimizações V2, o ROAS por dia é o **ROAS c/OB+Up**: faturamento + order bump +
 upsell + downsell do dia, dividido pelo gasto.
 
+**Campanha renomeada.** Quando o gestor troca o nome de uma campanha na Meta, o extrator guarda os dias antigos com
+o nome antigo e as vendas continuam chegando com a UTM antiga. A lista `CAMPANHA_RENOMEADA`, no começo de
+`src/pipeline.js`, junta os dois nomes. Gasto, métricas, vendas do MPI, order bump, upsell e downsell do nome antigo
+passam a contar na campanha com o nome novo. Hoje a lista tem a campanha P-QUENTE "… | TICKET 147 AD 116", que virou
+"… | TICKET 147 PQUENTE" em 02/12/2026.
+
 ## Como os números se atualizam
 
 - A cada 30 minutos o próprio GitHub (aba **Actions**, rotina **Publicar dashboard**) lê as duas planilhas,
@@ -50,7 +56,7 @@ aparecer no Google. Os IDs das planilhas não aparecem no site nem neste reposit
 
 | Arquivo | O que é |
 |---|---|
-| `src/pipeline.js` | Regras de cálculo: atribuição por UTM, imposto Meta, order bumps, upsell e downsell, lista `MESMO_ANUNCIO` |
+| `src/pipeline.js` | Regras de cálculo: atribuição por UTM, imposto Meta, order bumps, upsell e downsell, listas `MESMO_ANUNCIO` e `CAMPANHA_RENOMEADA` |
 | `src/app.js`, `src/styles.css` | Telas do dashboard |
 | `src/main-web.js` | Inicialização da versão web (lê `data/snapshot.json`) |
 | `src/main.js` | Inicialização das versões do computador e do claude.ai (o botão lê as planilhas na hora) |
