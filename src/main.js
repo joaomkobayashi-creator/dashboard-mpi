@@ -139,7 +139,8 @@
       status('Lendo a vturb' + (first ? ' pela primeira vez (leva 1 a 2 minutos; se o claude.ai pedir permissão, clique em Permitir)' : '') + '…', '');
       const v = await MPIVturb.update(mcp, prev, (d, n, t) => { progress(d, n); status('Lendo a vturb: ' + t + '…', ''); });
       model.vsl = v; delete model.vslErro;
-      return ' · VSL: ' + v.players.length + ' VSL' + (v.players.length === 1 ? '' : 's') + ', de ' + dm(v.de) + ' a ' + dm(v.ate) + (v.falhas ? ' (' + v.falhas + ' dia' + (v.falhas === 1 ? '' : 's') + ' de VSL não vieram; vão na próxima atualização)' : '');
+      const falta = (v.falhas || 0) + (v.adiados || 0);
+      return ' · VSL: ' + v.players.length + ' VSL' + (v.players.length === 1 ? '' : 's') + ', de ' + dm(v.de) + ' a ' + dm(v.ate) + (falta ? ' (' + falta + ' dia' + (falta === 1 ? '' : 's') + ' de VSL ficaram para a próxima atualização)' : '');
     } catch (e) {
       console.error('[MPI] vturb', e);
       model.vslErro = MPIVturb.errorText(e);

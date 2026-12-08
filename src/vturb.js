@@ -21,6 +21,7 @@
     MIN_PLAYS_DAY: 20,             // VSL-dia com menos plays fica só com os totais do dia (sem curva nem UTMs)
     MIN_PLAYS_CURVE: 8,            // UTM com menos plays no dia fica sem a retenção de 1 minuto
     MAX_CURVE_VALUES: 50,          // retenção de 1 minuto: até 50 UTMs por campo e dia (25 por chamada)
+    MAX_SECS: 150,                 // tempo máximo de uma leitura; os dias que sobrarem vêm na próxima atualização
     FIELDS: ['utm_campaign', 'utm_term', 'utm_content'],   // campanha, conjunto e anúncio (como nas vendas)
     POOL: 4                        // chamadas em paralelo
   };
@@ -302,7 +303,7 @@
       lbIn.end_date = today; return call('leaderboard', lbIn);
     }) || {};
     var cand = (lb.videos || []).filter(function (v) { return num(v.plays) >= CFG.MIN_PLAYS_WINDOW && names[v.player_id] != null; }).map(function (v) { return v.player_id; });
-    var falhas = 0;
+    var falhas = 0, adiados = 0, deadline = t0 + CFG.MAX_SECS * 1000;
     // 1) totais por dia e segundo do pitch de cada VSL (uma chamada por VSL)
     tick(0, 1, 'lendo os totais de ' + cand.length + ' VSLs');
     await pool(cand.map(function (pid) {
@@ -337,6 +338,7 @@
     await pool(jobs.map(function (j) {
       return async function () {
         var rec = st.days[j.d][j.pid], keep = rec.det;
+        if (Date.now() > deadline) { adiados++; return; }      // passou do tempo: fica para a próxima atualização
         try {
           var keys = await dayDetail(call, ids, j.pid, j.d, rec, canon);
           (st.keys[j.d] || (st.keys[j.d] = {}))[j.pid] = keys;
@@ -352,7 +354,7 @@
     var cut = addDays(today, -(CFG.KEEP_DAYS - 1));
     Object.keys(st.days).forEach(function (d) { if (d < cut) { delete st.days[d]; delete st.keys[d]; } });
     var now = new Date();
-    return encode(st, { at: now.toISOString(), atBR: stampBR(now), ids: ids, calls: count.n, secs: Math.round((Date.now() - t0) / 1000), falhas: falhas });
+    return encode(st, { at: now.toISOString(), atBR: stampBR(now), ids: ids, calls: count.n, secs: Math.round((Date.now() - t0) / 1000), falhas: falhas, adiados: adiados });
   }
 
   // mensagem para o status do botão, por código de erro do conector
