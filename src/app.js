@@ -53,14 +53,17 @@
     v2: { sel: { c: null, s: null, a: null }, ch: 'geral', lm: 'roas', sort: { 0: { k: 'spend', rev: false }, 1: { k: 'spend', rev: false }, 2: { k: 'spend', rev: false } } },
     v2c7: { sel: { c: null, s: null, a: null }, ch: 'ca07', lm: 'roas', sort: { 0: { k: 'spend', rev: false }, 1: { k: 'spend', rev: false }, 2: { k: 'spend', rev: false } } },
     histWeeks: 8,
-    cri: { ch: 'geral', sort: { k: 'spend', rev: false }, hsort: { k: 'hook', rev: false }, minImp: 1000 }
+    cri: { ch: 'geral', sort: { k: 'spend', rev: false }, hsort: { k: 'hook', rev: false }, minImp: 1000 },
+    // aba VSL: VSL escolhida ('all' = todas), ordenação e mínimo de plays do ranking de criativos
+    vsl: { sel: 'all', sort: { k: 'cr', rev: false }, minPlays: 300 },
+    VSL: null
   };
   const SEM = 'SEM_RASTREIO';
   const pretty = x => (x === SEM ? '— sem rastreio —' : x);
   const PRESETS = [['hoje', 'Hoje'], ['ontem', 'Ontem'], ['mes', 'Este mês'], ['7d', '7 dias'], ['30d', '30 dias'], ['90d', '90 dias'], ['tudo', 'Tudo']];
   const TABS = [
     ['geral', 'Visão Geral', ''], ['consolidado', 'Consolidado', '📊'], ['meta', 'Meta Ads', 'dot:' + COL.meta], ['ca07', 'CA07', 'dot:' + COL.violet], ['google', 'Google / YouTube', 'dot:' + COL.goog],
-    ['v2', 'Otimização V2', '⚡'], ['v2c7', 'Otimização V2 · CA07', '⚡'], ['criativos', 'Criativos', '🎬'], ['micro', 'Otimização Micro', '🔬'], ['ciclo', 'Ciclo do Mês', '📉'], ['historico', 'Histórico', '📅']
+    ['v2', 'Otimização V2', '⚡'], ['v2c7', 'Otimização V2 · CA07', '⚡'], ['criativos', 'Criativos', '🎬'], ['vsl', 'VSL', '🎥'], ['micro', 'Otimização Micro', '🔬'], ['ciclo', 'Ciclo do Mês', '📉'], ['historico', 'Histórico', '📅']
   ];
   const METS = ['spend', 'spendRaw', 'impr', 'clicks', 'lpv', 'checkout', 'sales', 'rev', 'gross'];
   const INVEST_GOAL = 250000;
@@ -112,6 +115,7 @@
     ST.OB7 = ((c7.ob && c7.ob.daily) || []).slice();
     ST.C7 = { tab: c7.tab || 'MPI | META | CA07', erro: c7.erro || '' };
     fillUpRev(); fillObRev();
+    ST.VSL = prepVsl(model.vsl);                        // VSL (vturb): só no dashboard do claude.ai
     ST.upStart = upStart(); ST.dsStart = dsStart();     // 1º dia de cada oferta (base do Tx Up e do Tx DS)
     const ds = [];
     [ST.META, ST.GOOG, ST.CA07].forEach(S => S.daily.forEach(d => { if (isISO(d.date)) ds.push(d.date); }));
@@ -1016,8 +1020,17 @@
     ['txchk', 'Tx Chk', 'hi', (o, m) => m.txchk], ['txcpr', 'Tx Compra', 'hi', (o, m) => m.txcpr], COL_TXUP, COL_TXDS,
     COL_LUCRO
   ];
+  // VSL (vturb) da linha, pela UTM: campanha = utm_campaign, conjunto = utm_term, anúncio = utm_content (só com dados da vturb)
+  const vOf = o => o.vsl || {};
+  const V2VSL = [
+    ['vpr', 'Play rate', 'hi', (o) => vOf(o).pr, 'VSL (vturb): plays ÷ visitas da página da VSL'],
+    ['vr1', 'Ret. 1 min', 'hi', (o) => vOf(o).r1, 'VSL (vturb): % de quem deu play que passou de 1:00'],
+    ['vrp', 'Ret. pitch', 'hi', (o) => vOf(o).rp, 'VSL (vturb): % de quem deu play que chegou ao pitch'],
+    ['vcv', 'Conv. VSL', 'hi', (o) => vOf(o).cr, 'VSL (vturb): conversões ÷ plays']
+  ];
+  const v2Cols = () => (ST.VSL && ST.VSL.ok ? V2COLS.concat(V2VSL) : V2COLS);
   function v2Sorted(V, list, lvl) {
-    const s = V.sort[lvl], col = V2COLS.find(c => c[0] === s.k); if (!col) return list.slice();
+    const s = V.sort[lvl], col = v2Cols().find(c => c[0] === s.k); if (!col) return list.slice();
     const rows = list.map(o => { const m = v2Metrics(o); let v = col[2] === 'az' ? String(o.name || '').toLowerCase() : col[3](o, m); if (typeof v === 'number' && !isFinite(v)) v = null; return { o, v }; });
     rows.sort((a, b) => {
       if (a.v == null && b.v == null) return (b.o.spend || 0) - (a.o.spend || 0);
@@ -1031,12 +1044,13 @@
   function v2Table(I, host, title, hint, list, lvl) {
     if (!host) return;
     if (!list.length) { host.innerHTML = '<div class="card"><div class="ttl">' + title + '</div><div class="empty">Sem dados no período.</div></div>'; return; }
-    const V = I.V, ss = V.sort[lvl], shown = v2Sorted(V, list, lvl).slice(0, 80);
+    const V = I.V, ss = V.sort[lvl], shown = v2Sorted(V, list, lvl).slice(0, 80), COLS = v2Cols(), hasV = COLS !== V2COLS;
     const medC = median(shown.map(o => (o.sales > 0 ? o.spend / o.sales : null)).filter(x => x != null));
     const lvLab = ['Campanha', 'Conjunto / Grupo', 'Anúncio'][lvl];
-    const head = '<thead><tr>' + V2COLS.map(c => { const on = ss.k === c[0], lab = c[0] === 'name' ? lvLab : c[1];
-      return '<th class="sort' + (on ? ' sorton' : '') + '" data-col="' + c[0] + '" title="' + esc(thTitle(c)) + '">' + lab + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
-    const sortLab = ss.k === 'name' ? 'nome' : (V2COLS.find(c => c[0] === ss.k) || [, ''])[1];
+    const head = '<thead><tr>' + COLS.map(c => { const on = ss.k === c[0], lab = c[0] === 'name' ? lvLab : c[1];
+      return '<th class="sort' + (on ? ' sorton' : '') + (V2VSL.indexOf(c) >= 0 ? ' vth' : '') + '" data-col="' + c[0] + '" title="' + esc(thTitle(c)) + '">' + lab + (on ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>'; }).join('') + '</tr></thead>';
+    const sortLab = ss.k === 'name' ? 'nome' : (COLS.find(c => c[0] === ss.k) || [, ''])[1];
+    const ref = hasV ? list.vslRef : null;
     const body = shown.map(o => { const m = v2Metrics(o), sel = v2IsSel(V, o, lvl), lucro = m.lucro;
       return '<tr class="' + (sel ? 'sel' : '') + '" data-key="' + encodeURIComponent(o.key) + '"><td><span title="' + esc(o.name) + '">' + (sel ? '● ' : '') + esc(o.name) + '</span></td>' +
         '<td>' + brlx(o.spend) + '</td><td>' + brl0(o.rev) + '</td><td>' + (m.roas != null ? pillR(m.roas) : '—') + '</td><td>' + (m.roasob != null ? pillR(m.roasob) : '—') + '</td><td>' + (m.roasobup != null ? pillR(m.roasobup) : '—') + '</td>' +
@@ -1045,9 +1059,9 @@
         '<td>' + (m.connect != null ? pct(m.connect) : '—') + '</td><td>' + (m.cpl != null ? brl(m.cpl) : '—') + '</td><td>' + (m.convPag != null ? pct(m.convPag) : '—') + '</td>' +
         '<td>' + (m.cpchk != null ? brl(m.cpchk) : '—') + '</td><td>' + (m.txchk != null ? pct(m.txchk) : '—') + '</td><td>' + (m.txcpr != null ? pct(m.txcpr) : '—') + '</td>' +
         '<td>' + pctOr(m.txup) + '</td><td>' + pctOr(m.txds) + '</td>' +
-        '<td class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</td></tr>'; }).join('');
+        '<td class="' + (lucro >= 0 ? 'pos' : 'neg') + '">' + brl0(lucro) + '</td>' + (hasV ? vslCells(o.vsl, ref, lvl) : '') + '</tr>'; }).join('');
     const more = list.length > shown.length ? ' <span class="hint">· top ' + shown.length + ' de ' + list.length + ' por ' + sortLab + '</span>' : '';
-    const note = lvl === 0 ? '<div class="foot-note">' + esc(upsNote()) + '</div>' : '';
+    const note = (lvl === 0 ? '<div class="foot-note">' + esc(upsNote()) + '</div>' : '') + (hasV ? '<div class="foot-note">' + vslV2Note(lvl) + '</div>' : '');
     host.innerHTML = '<div class="card"><div class="ttl">' + title + ' <span class="hint">' + hint + '</span>' + more + '</div><div class="scroll"><table class="tbl v2tbl">' + head + '<tbody>' + body + '</tbody></table></div>' + note + '</div>';
     const byKey = {}; shown.forEach(o => { byKey[o.key] = o; });
     host.querySelectorAll('tbody tr').forEach(tr0 => tr0.addEventListener('click', () => { const o = byKey[decodeURIComponent(tr0.getAttribute('data-key'))]; if (o) v2Pick(I, lvl, o); }));
@@ -1095,13 +1109,16 @@
     const days = byDate(scope).map(d => ({ date: d.date, label: ddmm(d.date), spend: d.spend, rev: d.rev, sales: d.sales, extra: d.extra }));
     if (days.length) chartSpendRev(P('daily'), days, { roasAll: true }); else P('daily').innerHTML = '<div class="empty">Sem dados no período.</div>';
     const campG = v2Group(base, 0);
+    attachVsl(campG, 0, r);
     v2Table(I, P('tc'), 'Campanhas', 'clique numa linha p/ filtrar tudo · clique de novo p/ limpar', campG, 0);
     v2Lines(I, P('lc'), campG, 0);
     const conjG = v2Group(V.sel.c != null ? base.filter(x => x.campaign === V.sel.c) : base, 1);
+    attachVsl(conjG, 1, r);
     v2Table(I, P('ts'), 'Conjuntos / Grupos', V.sel.c != null ? 'da campanha selecionada' : 'todos · selecione uma campanha p/ focar', conjG, 1);
     v2Lines(I, P('ls'), conjG, 1);
     const adRows = V.sel.s != null ? base.filter(x => x.campaign === V.sel.c && x.adset === V.sel.s) : V.sel.c != null ? base.filter(x => x.campaign === V.sel.c) : base;
     const adG = v2Group(adRows, 2);
+    attachVsl(adG, 2, r);
     v2Table(I, P('ta'), 'Anúncios', V.sel.s != null ? 'do conjunto selecionado' : V.sel.c != null ? 'da campanha selecionada' : 'todos', adG, 2);
     v2Lines(I, P('la'), adG, 2);
     const vd = {}; scope.forEach(x => { const o = vd[x.date] || (vd[x.date] = Object.assign({ date: x.date, spend: 0, rev: 0, sales: 0, impr: 0, clicks: 0, lpv: 0, checkout: 0, spendLp: 0 }, UPS0())); ['spend', 'rev', 'sales', 'impr', 'clicks', 'lpv', 'checkout'].forEach(k => { o[k] += x[k]; }); o.spendLp += spendLpOf(x); addUps(o, x); });
@@ -1257,6 +1274,288 @@
     host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'); if (ss.k === k) ss.rev = !ss.rev; else { ss.k = k; ss.rev = false; } renderCriAds(curRange()); }));
   }
   function renderCriativos(r) { if (!$('cri-hook')) return; renderHookWeek(); renderCriAds(r); }
+
+  /* ------------------------------------------------------------------
+     VSL (vturb): curva de retenção, métricas por dia, ranking de criativos e leituras
+     Os números vêm de model.vsl (src/vturb.js), lido no claude.ai pelo conector VTurb.
+     Visitas e plays = sessões únicas · play rate = plays ÷ visitas · ret. 1 min = % de quem deu play que passou de 1:00 ·
+     ret. pitch = % de quem deu play que chegou ao pitch · conv. VSL = conversões ÷ plays (vturb, pelo xcod da Hotmart)
+  ------------------------------------------------------------------ */
+  const normK = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase();
+  const mmss = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + pad2(s % 60); };
+  const pt1 = v => (v >= 0 ? '+' : '−') + one(Math.abs(v)) + ' pt';
+  const pctS = v => (Math.abs(v - Math.round(v)) < 0.05 ? int(v) : one(v)) + '%';
+  const VPAL = ['#5fe3b0', '#e8b64a', '#5b9dff', '#f2637e', '#a99bf7', '#f4a93b'];
+  const vColor = p => VPAL[p.i % VPAL.length];          // cor fixa por VSL (não muda com o período)
+  // "VSL MPI V26 [LEAD 3] [$147].mp4" -> "V26 · Lead 3 · R$ 147"
+  function vslShort(n) {
+    const s = String(n || '').replace(/\.(mp4|mov|m4v|webm)\s*$/i, '').trim(), out = [];
+    const ver = s.match(/\bV\d+\b/i); if (ver) out.push(ver[0].toUpperCase());
+    (s.match(/\[[^\]]+\]/g) || []).forEach(b => { const x = b.slice(1, -1).trim(); if (!x) return;
+      if (/^\$\s*\d/.test(x)) out.push('R$ ' + x.replace(/^\$\s*/, '')); else if (/^lead\s*\d+$/i.test(x)) out.push('Lead ' + x.replace(/\D+/g, '')); else out.push(x); });
+    return out.length ? out.join(' · ') : (s || 'VSL');
+  }
+  function prepVsl(m) {
+    const V = { ok: false, players: [], byDay: {}, dates: [], idx: [{}, {}, {}], at: '', atBR: '', de: '', ate: '' };
+    if (!m || !Array.isArray(m.days) || !Array.isArray(m.players) || !m.days.length) return V;
+    V.players = m.players.map((p, i) => ({ i, id: p.id, n: p.n || p.id, short: vslShort(p.n), dur: +p.dur || 0, pitch: p.pitch != null && isFinite(+p.pitch) ? +p.pitch : null,
+      t: p.t || '', pct: p.pct != null ? +p.pct : null, on: !!p.on }));
+    m.days.forEach(x => { if (!isISO(x.d) || !V.players[x.p]) return; (V.byDay[x.d] || (V.byDay[x.d] = [])).push(x); });
+    V.dates = Object.keys(V.byDay).sort();
+    const names = m.names || [];
+    // linhas por UTM: [dia, VSL, campo (0 campanha, 1 conjunto, 2 anúncio), nome, visitas, plays, pitch, abaixo do pitch, conversões, receita, passaram de 1 min, base de 1 min]
+    (m.keys || []).forEach(k => { const nm = names[k[3]], M = V.idx[k[2]]; if (nm == null || !M || !isISO(k[0])) return;
+      const key = normK(nm); (M[key] || (M[key] = { name: nm, rows: [] })).rows.push(k); });
+    V.ok = V.dates.length > 0; V.at = m.at || ''; V.atBR = m.atBR || ''; V.de = V.dates[0] || ''; V.ate = V.dates[V.dates.length - 1] || '';
+    return V;
+  }
+  const VZ = () => ({ uv: 0, up: 0, cv: 0, rv: 0, pa: 0, pd: 0, r60: 0, rd: 0, cvd: 0, n: 0 });
+  // dia de uma VSL; curva e pitch só dos dias com detalhe (det), e a conversão desses dias em cvd
+  function addDay(o, x) {
+    o.uv += x.uv || 0; o.up += x.up || 0; o.cv += x.cv || 0; o.rv += x.rv || 0; o.n++;
+    if (x.det && x.rd > 0) { o.pa += x.pa || 0; o.pd += x.rd; o.r60 += x.r60 || 0; o.rd += x.rd; o.cvd += x.cv || 0; }
+  }
+  function vslTot(r, ps) { const o = VZ(); ST.VSL.dates.forEach(d => { if (inR(d, r)) ST.VSL.byDay[d].forEach(x => { if (!ps || ps.has(x.p)) addDay(o, x); }); }); return o; }
+  function addKey(o, k) { o.uv += k[4]; o.up += k[5]; o.pa += k[6]; o.pd += k[6] + k[7]; o.cv += k[8]; o.rv += k[9]; o.r60 += k[10]; o.rd += k[11]; o.n++; }
+  function keyAgg(f, name, r, ps) { const e = ST.VSL.idx[f][normK(name)]; if (!e) return null; const o = VZ(); e.rows.forEach(k => { if (inR(k[0], r) && (!ps || ps.has(k[1]))) addKey(o, k); }); return o.n ? o : null; }
+  function fieldTot(f, r, ps) { const o = VZ(), M = ST.VSL.idx[f]; Object.keys(M).forEach(key => M[key].rows.forEach(k => { if (inR(k[0], r) && (!ps || ps.has(k[1]))) addKey(o, k); })); return o; }
+  // métricas em % e os números por trás de cada uma (para o teste de diferença)
+  function vMet(o) {
+    if (!o) return null;
+    return { uv: o.uv, up: o.up, cv: o.cv, rv: o.rv, pa: o.pa, pd: o.pd, r60: o.r60, rd: o.rd, cvd: o.cvd,
+      pr: o.uv > 0 ? o.up / o.uv * 100 : null, r1: o.rd > 0 ? o.r60 / o.rd * 100 : null, rp: o.pd > 0 ? o.pa / o.pd * 100 : null, cr: o.up > 0 ? o.cv / o.up * 100 : null };
+  }
+  const VND = { pr: ['up', 'uv'], r1: ['r60', 'rd'], rp: ['pa', 'pd'], cr: ['cv', 'up'] };
+  // teste de duas proporções: z de (x1 de n1) contra (x2 de n2)
+  function zTwo(x1, n1, x2, n2) { if (!(n1 > 0) || !(n2 > 0)) return 0; const p = (x1 + x2) / (n1 + n2), se = Math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2)); return se > 0 ? (x1 / n1 - x2 / n2) / se : 0; }
+  // verde/vermelho só quando a linha difere do resto com 95% de confiança e por mais de 5% do valor
+  function vSig(m, tot, k) {
+    if (!m || !tot || m[k] == null || tot[k] == null) return '';
+    const nd = VND[k], x1 = m[nd[0]], n1 = m[nd[1]], x2 = tot[nd[0]] - x1, n2 = tot[nd[1]] - n1;
+    if (!(n1 >= 30) || !(n2 > 0) || !(x2 >= 0)) return '';
+    const p2 = x2 / n2; if (!(p2 > 0) || Math.abs((x1 / n1) / p2 - 1) < 0.05) return '';
+    const z = zTwo(x1, n1, x2, n2);
+    return z >= 1.96 ? 'vg' : z <= -1.96 ? 'vr' : '';
+  }
+  // Otimização V2: VSL de cada campanha (utm_campaign), conjunto (utm_term) ou anúncio (utm_content), no período
+  function attachVsl(list, lvl, r) {
+    if (!ST.VSL || !ST.VSL.ok) return;
+    list.vslRef = vMet(fieldTot(lvl, r, null));
+    list.forEach(o => { const nm = lvl === 0 ? o.c : lvl === 1 ? o.s : o.a; o.vsl = nm && nm !== SEM ? vMet(keyAgg(lvl, nm, r, null)) : null; });
+  }
+  function vslCells(m, ref) {
+    if (!m) return '<td>—</td><td>—</td><td>—</td><td>—</td>';
+    const cell = (k, label) => { const v = m[k]; if (v == null) return '<td>—</td>'; const cls = vSig(m, ref, k);
+      return '<td' + (cls ? ' class="' + cls + '"' : '') + ' title="' + esc(label) + '">' + pct(v) + '</td>'; };
+    return cell('pr', int(m.up) + ' plays de ' + int(m.uv) + ' visitas') + cell('r1', int(m.r60) + ' de ' + int(m.rd) + ' plays passaram de 1:00') +
+      cell('rp', int(m.pa) + ' de ' + int(m.pd) + ' plays chegaram ao pitch') + cell('cr', int(m.cv) + ' conversões em ' + int(m.up) + ' plays');
+  }
+  function vslV2Note(lvl) {
+    const V = ST.VSL, lv = ['da campanha (utm_campaign)', 'do conjunto (utm_term)', 'do anúncio (utm_content)'][lvl];
+    return '<b>Play rate, Ret. 1 min, Ret. pitch e Conv. VSL</b> vêm da vturb (VSLs do MPI), pelo nome ' + lv + ', com dados de ' + ddmm(V.de) + ' a ' + ddmm(V.ate) + ' (lidos em ' + esc(V.atBR || '—') + ')' +
+      (lvl === 1 ? ' · a vturb não cruza conjunto com campanha: conjuntos com o mesmo nome em campanhas diferentes mostram a soma' : lvl === 2 ? ' · a vturb não cruza anúncio com conjunto: o anúncio mostra a soma de todos os conjuntos em que rodou' : '') +
+      ' · verde/vermelho = acima/abaixo do resto com 95% de confiança · passe o mouse num número p/ ver a base';
+  }
+  function vslEmpty() {
+    const inArt = !!(root.claude && typeof root.claude.use === 'function'), er = ST.model && ST.model.vslErro;
+    return card('🎥 VSL', '', '<div class="vsl-empty">' + (er ? '<p class="warn">A última leitura da vturb não deu certo: ' + esc(er) + '.</p>' : '') +
+      (inArt ? 'Os números da VSL vêm da vturb. Clique em <b>Atualizar dados</b> (no alto, à direita): além das planilhas, o dashboard lê a vturb pelo conector <b>VTurb</b> da sua conta do claude.ai. Na primeira vez o claude.ai pede permissão para usar a vturb e a leitura leva 1 a 2 minutos; depois, poucos segundos.'
+        : 'Os números da VSL vêm da vturb pelo conector do claude.ai, então só aparecem no dashboard publicado no claude.ai. Esta versão não tem acesso à vturb.') + '</div>');
+  }
+  function vslPlayersIn(r) {
+    const acc = {};
+    ST.VSL.dates.forEach(d => { if (inR(d, r)) ST.VSL.byDay[d].forEach(x => { const o = acc[x.p] || (acc[x.p] = { p: ST.VSL.players[x.p], up: 0, uv: 0 }); o.up += x.up || 0; o.uv += x.uv || 0; }); });
+    return Object.keys(acc).map(k => acc[k]).filter(o => o.up > 0).sort((a, b) => b.up - a.up);
+  }
+  // curva de retenção de uma VSL no período: soma as saídas de cada dia (a cada 5 s) e refaz a curva
+  function vslCurve(pi, r) {
+    const acc = {}; let n = 0;
+    ST.VSL.dates.forEach(d => { if (!inR(d, r)) return; ST.VSL.byDay[d].forEach(x => { if (x.p !== pi || !x.det || !Array.isArray(x.cu)) return;
+      for (let i = 0; i + 1 < x.cu.length; i += 2) { const s = +x.cu[i], k = +x.cu[i + 1]; if (k > 0) { acc[s] = (acc[s] || 0) + k; n += k; } } }); });
+    if (!n) return null;
+    const secs = Object.keys(acc).map(Number).sort((a, b) => a - b), end = secs[secs.length - 1], pts = [];
+    let j = 0, gone = 0;
+    for (let s = 0; ; s += 5) { const t = Math.min(s, end); while (j < secs.length && secs[j] < t) { gone += acc[secs[j]]; j++; } pts.push([t, (1 - gone / n) * 100]); if (t >= end) break; }
+    return { n, pts, end };
+  }
+  const retAt = (c, s) => { let v = 100; for (let i = 0; i < c.pts.length && c.pts[i][0] <= s; i++) v = c.pts[i][1]; return v; };
+  function vslChart(host, lines) {
+    if (!lines.length) { host.innerHTML = '<div class="empty">Sem curva de retenção no período (a curva vem dos dias com pelo menos 20 plays).</div>'; return; }
+    const W = 820, H = 290, pl = 42, pr = 14, pt = 16, pb = 30, pw = W - pl - pr, ph = H - pt - pb, base = pt + ph;
+    const maxX = Math.max(60, ...lines.map(l => l.c.end)), xf = s => pl + pw * s / maxX, yf = v => base - ph * clamp01(v / 100);
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Curva de retenção da VSL">';
+    [0, 25, 50, 75, 100].forEach(v => { const y = yf(v); s += '<line class="gl" x1="' + pl + '" y1="' + f1(y) + '" x2="' + (W - pr) + '" y2="' + f1(y) + '"/><text class="ax" x="' + (pl - 5) + '" y="' + f1(y + 3) + '" text-anchor="end">' + v + '%</text>'; });
+    const step = maxX > 1500 ? 300 : maxX > 900 ? 120 : 60;
+    for (let t = 0; t <= maxX; t += step) s += '<text class="ax" x="' + f1(xf(t)) + '" y="' + (H - 10) + '" text-anchor="middle">' + mmss(t) + '</text>';
+    s += '<line class="vm" x1="' + f1(xf(60)) + '" y1="' + pt + '" x2="' + f1(xf(60)) + '" y2="' + base + '"/><text class="vml" x="' + f1(xf(60) + 4) + '" y="' + (pt + 9) + '">1 min</text>';
+    lines.forEach((l, i) => { if (l.p.pitch == null) return; const x = xf(l.p.pitch);
+      s += '<line class="vp" x1="' + f1(x) + '" y1="' + pt + '" x2="' + f1(x) + '" y2="' + base + '" stroke="' + l.col + '"/><text class="vml" x="' + f1(x - 4) + '" y="' + (pt + 9 + 11 * i) + '" text-anchor="end">pitch ' + mmss(l.p.pitch) + '</text>'; });
+    lines.forEach(l => { s += '<path d="' + pathOf(l.c.pts.map(p => [xf(p[0]), yf(p[1])])) + '" fill="none" stroke="' + l.col + '" stroke-width="2" stroke-linejoin="round"/>'; });
+    const NB = 160, bw = pw / NB;
+    for (let i = 0; i < NB; i++) s += '<rect class="hit" data-i="' + i + '" x="' + f1(pl + bw * i) + '" y="' + pt + '" width="' + f1(bw + 0.3) + '" height="' + ph + '" fill="transparent" pointer-events="all"/>';
+    s += '</svg>';
+    host.innerHTML = '<div class="chart">' + s + '</div>' + legendHTML(lines.map(l => ({ c: l.col, t: esc(l.p.short) + ' · ' + int(l.c.n) + ' plays com curva', line: 1 })));
+    host.querySelectorAll('.hit').forEach(rc => {
+      rc.addEventListener('mousemove', e => {
+        const sec = Math.min(maxX, Math.round((+rc.getAttribute('data-i') + 0.5) / NB * maxX / 5) * 5);
+        let h = '<div class="d">' + mmss(sec) + '</div>';
+        lines.forEach(l => { if (sec > l.c.end) { h += tr(esc(l.p.short), l.col, 'fim do vídeo'); return; }
+          const v = retAt(l.c, sec), v30 = retAt(l.c, Math.max(0, sec - 30));
+          h += tr(esc(l.p.short), l.col, pct(v)) + '<div class="m">' + (sec >= 30 ? 'saíram ' + one(v30 - v) + ' pt nos 30 s anteriores' : 'começo do vídeo') + (l.p.pitch != null && Math.abs(sec - l.p.pitch) <= 5 ? ' · pitch' : '') + '</div>'; });
+        tip(h, e.clientX, e.clientY); });
+      rc.addEventListener('mouseleave', untip); });
+  }
+  function vslDailyTable(host, r, ps) {
+    const V = ST.VSL, rows = [];
+    V.dates.forEach(d => { if (!inR(d, r)) return; const o = VZ(); V.byDay[d].forEach(x => { if (!ps || ps.has(x.p)) addDay(o, x); }); if (o.uv > 0 || o.up > 0) rows.push({ d, m: vMet(o) }); });
+    if (!rows.length) { host.innerHTML = '<div class="empty">Sem dados da VSL no período.</div>'; return; }
+    const T = vMet(vslTot(r, ps)), hoje = todayISO();
+    const cell = (m, k) => { const v = m[k]; if (v == null) return '<td>—</td>'; const c = vSig(m, T, k); return '<td' + (c ? ' class="' + c + '"' : '') + '>' + pct(v) + '</td>'; };
+    const head = '<thead><tr><th>Dia</th><th>Visitas</th><th>Plays</th><th>Play rate</th><th>Ret. 1 min</th><th>Ret. pitch</th><th>Conversões</th><th>Conv. VSL</th><th>Receita / play</th></tr></thead>';
+    const body = rows.reverse().map(x => { const m = x.m;
+      return '<tr><td>' + ddmm(x.d) + ' <small class="wd">' + WDS[weekday(x.d)] + (x.d === hoje ? ' · parcial' : '') + '</small></td><td>' + int(m.uv) + '</td><td>' + int(m.up) + '</td>' +
+        cell(m, 'pr') + cell(m, 'r1') + cell(m, 'rp') + '<td>' + int(m.cv) + '</td>' + cell(m, 'cr') + '<td>' + (m.up > 0 ? brl(m.rv / m.up) : '—') + '</td></tr>'; }).join('');
+    const foot = '<tfoot><tr><td>Período</td><td>' + int(T.uv) + '</td><td>' + int(T.up) + '</td><td>' + pctOr(T.pr) + '</td><td>' + pctOr(T.r1) + '</td><td>' + pctOr(T.rp) + '</td><td>' + int(T.cv) + '</td><td>' + pctOr(T.cr) + '</td><td>' + (T.up > 0 ? brl(T.rv / T.up) : '—') + '</td></tr></tfoot>';
+    host.innerHTML = '<div class="scroll"><table class="tbl vsltbl">' + head + '<tbody>' + body + '</tbody>' + foot + '</table></div>';
+  }
+  // criativos (utm_content) com as métricas da VSL; gasto do mesmo criativo nas planilhas (Meta, CA07 e Google), no período
+  function vslCreatives(r, ps) {
+    const M = ST.VSL.idx[2], by = {};
+    Object.keys(M).forEach(key => { const e = M[key], ck = creativeKey(e.name); e.rows.forEach(k => { if (!inR(k[0], r) || (ps && !ps.has(k[1]))) return;
+      const o = by[ck] || (by[ck] = Object.assign(VZ(), { name: cleanCreative(e.name) || e.name, alias: {}, spend: 0 }));
+      o.alias[e.name] = 1; addKey(o, k); }); });
+    ST.META.grain.concat(ST.CA07.grain, ST.GOOG.grain).forEach(x => { if (!isISO(x.date) || !inR(x.date, r) || !x.ad || x.ad === SEM) return; const o = by[creativeKey(x.ad)]; if (o) o.spend += x.spend || 0; });
+    return Object.keys(by).map(k => { const o = by[k], m = vMet(o);
+      return Object.assign(m, { key: k, name: o.name, alias: Object.keys(o.alias), spend: o.spend, cpp: o.up > 0 && o.spend > 0 ? o.spend / o.up : null, cpc: o.cv > 0 && o.spend > 0 ? o.spend / o.cv : null }); });
+  }
+  const VRK = [['rank', '#', null], ['name', 'Criativo', 'az'], ['spend', 'Gasto', 'hi'], ['up', 'Plays', 'hi'], ['cpp', 'Custo/play', 'lo'], ['pr', 'Play rate', 'hi'], ['r1', 'Ret. 1 min', 'hi'],
+    ['rp', 'Ret. pitch', 'hi'], ['cr', 'Conv. VSL', 'hi'], ['cv', 'Conversões', 'hi'], ['cpc', 'Custo/conv.', 'lo']];
+  function vslRankTable(host, ctl, r, ps, all, T) {
+    const S = ST.vsl, again = () => vslRankTable(host, ctl, r, ps, all, T);
+    ctl.innerHTML = '<span class="h">Mínimo de plays no período:</span>' + [100, 300, 1000].map(n => '<button type="button" class="pbtn' + (S.minPlays === n ? ' on' : '') + '" data-mp="' + n + '">' + int(n) + '</button>').join('') +
+      '<span class="h sep">' + int(all.filter(m => m.up >= S.minPlays).length) + ' de ' + int(all.length) + ' criativos</span>';
+    ctl.querySelectorAll('[data-mp]').forEach(b => b.addEventListener('click', () => { S.minPlays = +b.getAttribute('data-mp'); again(); }));
+    const list = all.filter(m => m.up >= S.minPlays);
+    if (!list.length) { host.innerHTML = '<div class="empty">Nenhum criativo com ' + int(S.minPlays) + ' plays ou mais no período. Diminua o mínimo acima.</div>'; return; }
+    const ss = S.sort, col = VRK.find(c => c[0] === ss.k && c[2]) || VRK[8], val = (m, k) => (k === 'name' ? String(m.name).toLowerCase() : m[k]);
+    list.sort((a, b) => { const x = val(a, col[0]), y = val(b, col[0]); if (x == null && y == null) return b.up - a.up; if (x == null) return 1; if (y == null) return -1;
+      let q = col[2] === 'az' ? (x < y ? -1 : x > y ? 1 : 0) : col[2] === 'hi' ? y - x : x - y; if (ss.rev) q = -q; return q || b.up - a.up; });
+    const medPp = median(list.map(m => m.cpp)), medPc = median(list.map(m => m.cpc));
+    const cost = (v, med) => (ps || v == null ? '<td>—</td>' : '<td' + (med > 0 && v <= med * 0.85 ? ' class="vg"' : med > 0 && v >= med * 1.3 ? ' class="vr"' : '') + '>' + brl(v) + '</td>');
+    const pc = (m, k) => { const v = m[k]; if (v == null) return '<td>—</td>'; const c = vSig(m, T, k); return '<td' + (c ? ' class="' + c + '"' : '') + '>' + pct(v) + '</td>'; };
+    const head = '<thead><tr>' + VRK.map(c => (c[2] ? '<th class="sort' + (ss.k === c[0] ? ' sorton' : '') + '" data-col="' + c[0] + '" title="clique p/ ordenar (melhor→pior) · de novo p/ inverter">' + c[1] + (ss.k === c[0] ? ' <span class="arr">' + (ss.rev ? '▲' : '▼') + '</span>' : '') + '</th>' : '<th>' + c[1] + '</th>')).join('') + '</tr></thead>';
+    const body = list.slice(0, 60).map((m, i) => '<tr><td>' + (i + 1) + '</td><td class="nm"><span title="' + esc(m.alias.join(' · ')) + '">' + esc(m.name) + '</span>' + (m.alias.length > 1 ? ' <small class="wd">' + m.alias.length + ' nomes</small>' : '') + '</td>' +
+      '<td>' + (ps ? '—' : brlx(m.spend)) + '</td><td>' + int(m.up) + '</td>' + cost(m.cpp, medPp) + pc(m, 'pr') + pc(m, 'r1') + pc(m, 'rp') + pc(m, 'cr') + '<td>' + int(m.cv) + '</td>' + cost(m.cpc, medPc) + '</tr>').join('');
+    host.innerHTML = '<div class="scroll"><table class="tbl vslrank">' + head + '<tbody>' + body + '</tbody></table></div>' +
+      '<div class="foot-note">Conversões = compras que a vturb ligou a um play (xcod da Hotmart). Custo/play e Custo/conv. = gasto do criativo ÷ plays e ÷ conversões da VSL' + (ps ? '; ficam com — quando uma só VSL está escolhida, porque o gasto do anúncio não se divide por VSL' : '') +
+      '. Cores: proporções comparadas com os outros criativos (95% de confiança); custos comparados com a mediana da tabela.' + (list.length > 60 ? ' Mostrando 60 de ' + int(list.length) + '.' : '') + '</div>';
+    host.querySelectorAll('th.sort').forEach(th => th.addEventListener('click', () => { const k = th.getAttribute('data-col'); if (ss.k === k) ss.rev = !ss.rev; else { ss.k = k; ss.rev = false; } again(); }));
+  }
+  // quantos plays por versão um teste precisaria para confirmar a diferença de conversão observada (95%, poder de 80%)
+  function needTxt(a, b) {
+    const p1 = a.cr / 100, p2 = b.cr / 100, d = Math.abs(p1 - p2);
+    if (!(d > 0)) return 'as versões convertem igual até aqui';
+    return 'para confirmar uma diferença desse tamanho seriam precisos cerca de ' + int(Math.ceil(7.84 * (p1 * (1 - p1) + p2 * (1 - p2)) / (d * d))) + ' plays em cada versão';
+  }
+  function vslInsights(host, r, ps, inP, tot, prv, cre, T) {
+    const out = [], V = ST.VSL;
+    // 1) funil da VSL por 100 visitas
+    if (tot.uv > 0 && tot.pr != null) {
+      const per = k => (tot[k] != null ? tot.pr * tot[k] / 100 : null), parts = ['<b>' + one(tot.pr) + '</b> dão play'];
+      if (tot.r1 != null) parts.push('<b>' + one(per('r1')) + '</b> passam de 1 minuto');
+      if (tot.rp != null) parts.push('<b>' + one(per('rp')) + '</b> chegam ao pitch');
+      if (tot.cr != null) parts.push('<b>' + one(per('cr')) + '</b> compram');
+      let cmp = '';
+      if (prv && prv.up >= 200) { const dd = (k, lab) => (tot[k] != null && prv[k] != null ? lab + ' ' + pt1(tot[k] - prv[k]) : ''); cmp = ' Contra o período anterior: ' + [dd('pr', 'play rate'), dd('r1', 'ret. 1 min'), dd('rp', 'pitch'), dd('cr', 'conversão')].filter(Boolean).join(' · ') + '.'; }
+      out.push(insCard('info', '📊', 'Funil da VSL', 'De cada 100 visitas, ' + one(tot.pr) + ' dão play e ' + (tot.cr != null ? one(per('cr')) : '—') + ' compram', 'De cada 100 pessoas que abrem a página: ' + parts.join(', ') + '.' + cmp));
+    }
+    // 2) onde a VSL principal do recorte perde mais gente
+    const main = inP.filter(o => !ps || ps.has(o.p.i))[0], mc = main && vslCurve(main.p.i, r);
+    if (mc && mc.end > 150) {
+      const lim = main.p.pitch != null ? main.p.pitch : mc.end;
+      let best = null;
+      for (let s = 60; s + 30 <= lim; s += 5) { const d = retAt(mc, s) - retAt(mc, s + 30); if (!best || d > best.d) best = { s, d }; }
+      let desc = '<b>' + one(100 - retAt(mc, 60)) + '%</b> de quem dá play sai no primeiro minuto.';
+      if (best && best.d > 0) desc += ' Depois disso, a maior queda é entre <b>' + mmss(best.s) + '</b> e <b>' + mmss(best.s + 30) + '</b>: saem <b>' + one(best.d) + ' pt</b> em 30 segundos. Vale rever esse trecho da VSL.';
+      if (main.p.pitch != null) desc += ' No pitch (' + mmss(main.p.pitch) + ') ficam <b>' + one(retAt(mc, main.p.pitch)) + '%</b>.';
+      out.push(insCard('info', '📉', 'Curva', 'Onde a ' + esc(main.p.short) + ' perde mais gente', desc));
+    }
+    // 3) quanto vale um ponto a mais de retenção no pitch (só dias com curva)
+    if (tot.rp != null && tot.pa > 0 && tot.cvd > 0) {
+      const cpp = tot.cvd / tot.pa * 100, extra = tot.pd * 0.01 * tot.cvd / tot.pa;
+      out.push(insCard('info', '🎯', 'Pitch', 'Quem chega ao pitch compra ' + one(cpp) + '% das vezes',
+        '<b>' + one(tot.rp) + '%</b> de quem dá play chega ao pitch, e desses <b>' + one(cpp) + '%</b> compram. Cada ponto a mais de retenção no pitch vale cerca de <b>' + int(extra) + '</b> conversões no período' +
+        (cpp >= 8 && tot.rp < 35 ? ': o gargalo é chegar ao pitch, então segurar mais gente até ele (cortar ou acelerar o miolo) tende a render mais que mexer na oferta.' : '.')));
+    }
+    // 4) teste A/B: VSLs do mesmo teste com tráfego no período
+    const tests = {};
+    inP.forEach(o => { if (o.p.t && (!ps || ps.has(o.p.i))) (tests[o.p.t] || (tests[o.p.t] = [])).push(o.p); });
+    Object.keys(tests).forEach(t => {
+      const ms = tests[t].map(p => ({ p, m: vMet(vslTot(r, new Set([p.i]))) })).filter(x => x.m.up >= 200 && x.m.cr != null).sort((a, b) => b.m.cr - a.m.cr);
+      if (ms.length < 2) return;
+      const a = ms[0], b = ms[1], clear = zTwo(a.m.cv, a.m.up, b.m.cv, b.m.up) >= 1.96;
+      const desc = ms.map(x => '<b>' + esc(x.p.short) + '</b>' + (x.p.pct != null && x.p.on ? ' (' + pctS(x.p.pct) + ' do tráfego)' : '') + ': conversão <b>' + pctOr(x.m.cr) + '</b> em ' + int(x.m.up) + ' plays · 1 min ' + pctOr(x.m.r1) + ' · pitch ' + pctOr(x.m.rp)).join('<br>') +
+        '<br>' + (clear ? 'A diferença de conversão entre as duas primeiras é clara (95% de confiança).' : 'A diferença de conversão ainda pode ser acaso: ' + needTxt(a.m, b.m) + '.');
+      out.push(insCard(clear ? 'acel' : 'info', '🧪', 'Teste A/B', esc(cut52(t)) + ': ' + (clear ? esc(a.p.short) + ' converte mais' : 'sem diferença clara ainda'), desc));
+    });
+    // 5) criativos: o que a VSL converte melhor, o que traz quem sai cedo, play rate baixo, assiste e não compra
+    const big = cre.filter(m => m.up >= 300), spendAll = cre.reduce((s, m) => s + (m.spend || 0), 0), sig = (m, k) => vSig(m, T, k);
+    big.filter(m => sig(m, 'cr') === 'vg').sort((a, b) => b.cr - a.cr).slice(0, 2).forEach(m => out.push(insCard('acel', '🚀', 'Escalar', esc(cut52(m.name)),
+      'A VSL converte <b>' + pct(m.cr) + '</b> de quem vem desse criativo (média: ' + pctOr(T.cr) + ') em ' + int(m.up) + ' plays' + (!ps && m.cpc != null ? ', a <b>' + brl0(m.cpc) + '</b> por conversão' : '') +
+      '. Ret. 1 min ' + pctOr(m.r1) + ' · pitch ' + pctOr(m.rp) + '. Candidato a mais verba.')));
+    big.filter(m => sig(m, 'r1') === 'vr' && (ps || m.spend >= spendAll * 0.03)).sort((a, b) => (b.spend || 0) - (a.spend || 0)).slice(0, 1).forEach(m => out.push(insCard('pause', '🧲', 'Revisar', esc(cut52(m.name)) + ': o público sai no primeiro minuto',
+      'Ret. 1 min <b>' + pct(m.r1) + '</b> (média: ' + pctOr(T.r1) + ')' + (!ps ? ', com ' + brl0(m.spend) + ' de gasto no período' : '') + '. A promessa do anúncio não conversa com o começo da VSL: vale revisar o gancho do criativo ou testar esse público com outro lead.')));
+    cre.filter(m => m.uv >= 500 && sig(m, 'pr') === 'vr').sort((a, b) => b.uv - a.uv).slice(0, 1).forEach(m => out.push(insCard('pause', '🖱️', 'Play rate baixo', esc(cut52(m.name)),
+      'Só <b>' + pct(m.pr) + '</b> de quem chega por esse anúncio dá play (média: ' + pctOr(T.pr) + '; ' + int(m.uv) + ' visitas). O clique não vira interesse na página: curiosidade sem intenção de compra, ou o anúncio promete algo que a página não mostra logo de cara.')));
+    big.filter(m => sig(m, 'cr') === 'vr' && m.rp != null && T.rp != null && m.rp >= T.rp).sort((a, b) => b.up - a.up).slice(0, 1).forEach(m => out.push(insCard('info', '🤔', 'Assiste e não compra', esc(cut52(m.name)),
+      'Chegam ao pitch <b>' + pct(m.rp) + '</b> (média: ' + pctOr(T.rp) + '), mas só <b>' + pct(m.cr) + '</b> compram (média: ' + pctOr(T.cr) + '). A VSL segura esse público; a trava está na oferta (preço, confiança ou momento). Vale testar criativos que já antecipem o preço ou a garantia.')));
+    // 6) tendência: últimos 3 dias contra os 7 anteriores (só mudanças claras)
+    const ds = V.dates.filter(d => inR(d, r));
+    if (ds.length >= 8) {
+      const n = ds.length, a = vMet(vslTot([ds[n - 3], ds[n - 1]], ps)), b = vMet(vslTot([ds[Math.max(0, n - 10)], ds[n - 4]], ps));
+      const lab = { pr: 'play rate', r1: 'ret. 1 min', rp: 'ret. no pitch', cr: 'conversão' };
+      const ch = ['pr', 'r1', 'rp', 'cr'].map(k => { if (a[k] == null || b[k] == null) return null; const nd = VND[k]; return Math.abs(zTwo(a[nd[0]], a[nd[1]], b[nd[0]], b[nd[1]])) >= 1.96 ? { k, d: a[k] - b[k] } : null; }).filter(Boolean);
+      if (ch.length) { const dn = ch.filter(x => x.d < 0).length;
+        out.push(insCard(dn * 2 > ch.length ? 'pause' : 'acel', '📅', 'Tendência', 'Últimos 3 dias contra os 7 anteriores', ch.map(x => lab[x.k] + ' <b>' + pt1(x.d) + '</b>').join(' · ') + ' (só as mudanças com diferença clara).' +
+          (ch.some(x => x.k === 'pr' && x.d < 0) ? ' Play rate caindo costuma ser criativo novo trazendo clique menos qualificado, ou a página carregando mais devagar.' : ''))); }
+    }
+    host.innerHTML = out.length ? out.slice(0, 8).join('') : '<div class="empty">Ainda não há dados suficientes no período para tirar conclusões.</div>';
+  }
+  function renderVsl(r) {
+    const host = $('vsl-body'); if (!host) return;
+    const V = ST.VSL, S = ST.vsl;
+    if (!V || !V.ok) { host.innerHTML = vslEmpty(); return; }
+    const inP = vslPlayersIn(r);
+    if (S.sel !== 'all' && !inP.some(o => o.p.id === S.sel)) S.sel = 'all';
+    const solo = S.sel === 'all' ? null : V.players.find(p => p.id === S.sel) || null, ps = solo ? new Set([solo.i]) : null;
+    const warn = [];
+    if (isISO(r[0]) && r[0] < V.de) warn.push('o período do topo começa antes de ' + ddmm(V.de) + ': a VSL só conta desse dia em diante');
+    if (ST.model && ST.model.vslErro) warn.push('a última leitura da vturb falhou (' + esc(ST.model.vslErro) + '); estes números são da leitura anterior');
+    const cov = '<div class="vsl-cov">Dados da vturb de <b>' + ddmm(V.de) + '</b> a <b>' + ddmm(V.ate) + '</b> · lidos em <b>' + esc(V.atBR || '—') + '</b> pelo botão Atualizar dados' + warn.map(w => ' · <span class="warn">' + w + '</span>').join('') + '</div>';
+    if (!inP.length) { host.innerHTML = cov + '<div class="card"><div class="empty">Nenhum play nas VSLs do MPI no período escolhido.</div></div>'; return; }
+    const chips = '<div class="v2f vsl-bar"><span class="h">VSL:</span><button type="button" class="pbtn' + (S.sel === 'all' ? ' on' : '') + '" data-vsl="all">Todas</button>' +
+      inP.map(o => '<button type="button" class="pbtn' + (S.sel === o.p.id ? ' on' : '') + '" data-vsl="' + esc(o.p.id) + '" title="' + esc(o.p.n + (o.p.t ? ' · teste A/B: ' + o.p.t : '')) + '"><span class="dot" style="background:' + vColor(o.p) + '"></span>' +
+        esc(o.p.short) + (o.p.on && o.p.pct != null ? ' <small>' + pctS(o.p.pct) + ' do teste</small>' : '') + ' <small>' + int(o.up) + ' plays</small></button>').join('') + '</div>';
+    const tot = vMet(vslTot(r, ps)), prv = vMet(vslTot(prevOf(r), ps));
+    const tdl = k => (prv && prv.up >= 200 && prv[k] != null && tot[k] != null ? ' · <span class="trend ' + (tot[k] >= prv[k] ? 'up' : 'down') + '">' + (tot[k] >= prv[k] ? '▲' : '▼') + ' ' + one(Math.abs(tot[k] - prv[k])) + ' pt</span> vs. período anterior' : '');
+    const top = solo || inP[0].p;
+    const quad = qcard('big', 'Play rate', pctOr(tot.pr), '<b>' + int(tot.up) + '</b> plays de <b>' + int(tot.uv) + '</b> visitas' + tdl('pr')) +
+      qcard('', 'Retenção de 1 minuto', pctOr(tot.r1), 'de quem deu play passou de 1:00' + tdl('r1')) +
+      qcard('', 'Retenção no pitch', pctOr(tot.rp), (top.pitch != null ? 'pitch em <b>' + mmss(top.pitch) + '</b>' + (solo ? '' : ' na ' + esc(top.short)) : 'de quem deu play chegou ao pitch') + tdl('rp')) +
+      qcard('gold', 'Conversão da VSL', pctOr(tot.cr), '<b>' + int(tot.cv) + '</b> conversões · ' + (tot.up > 0 ? brl(tot.rv / tot.up) : '—') + ' de receita por play' + tdl('cr'));
+    host.innerHTML = cov + chips + '<div class="quad">' + quad + '</div>' +
+      card('📈 Curva de retenção', '% de quem deu play que ainda está assistindo em cada momento · período do topo · tracejado = 1 min e o pitch de cada VSL · passe o mouse', '<div id="vsl-curve"></div>') +
+      card('💡 Leituras da VSL', 'calculadas com os números do período e da VSL escolhida · verde = escalar · vermelho = revisar · diferenças testadas com 95% de confiança', '<div class="ins-grid" id="vsl-ins"></div>') +
+      card('📅 Métricas por dia', 'da VSL escolhida acima · visitas e plays = sessões únicas · verde/vermelho = dia acima/abaixo do resto do período com 95% de confiança · hoje fica parcial', '<div id="vsl-daily"></div>') +
+      card('🏆 Ranking de criativos na VSL', 'criativo = utm_content do play (cópias do mesmo criativo contam juntas) · gasto = Meta + CA07 do período, com imposto · ordene por qualquer coluna', '<div class="v2f" id="vsl-rk-ctl" style="margin-bottom:12px"></div><div id="vsl-rank"></div>');
+    host.querySelectorAll('[data-vsl]').forEach(b => b.addEventListener('click', () => { S.sel = b.getAttribute('data-vsl'); renderVsl(curRange()); }));
+    const lines = (solo ? [solo] : inP.slice(0, 6).map(o => o.p)).map(p => ({ p, col: vColor(p), c: vslCurve(p.i, r) })).filter(l => l.c);
+    vslChart($('vsl-curve'), lines);
+    const cre = vslCreatives(r, ps), T = vMet(fieldTot(2, r, ps));
+    vslInsights($('vsl-ins'), r, ps, inP, tot, prv, cre, T);
+    vslDailyTable($('vsl-daily'), r, ps);
+    vslRankTable($('vsl-rank'), $('vsl-rk-ctl'), r, ps, cre, T);
+  }
 
   /* ------------------------------------------------------------------
      Histórico por dia da semana e Ciclo do mês
@@ -1427,7 +1726,7 @@
       '<div class="band">Funil de Venda Direta · Produto MPI · Meta &amp; Google Ads</div>' +
       '<header class="hdr"><div class="brand">' + LOGO + '<div><div class="word"><span class="w1">M</span><span class="w2">PI</span><span class="w3">· Vendas</span></div><div class="tagline">Mapa do Primeiro Investimento · funil de venda direta</div></div></div>' +
       '<div class="hdr-side"><div class="upd"><span>Atualizado <b id="upd-at">—</b></span><span class="mode" id="upd-mode">● atualização manual</span>' +
-      '<button type="button" class="refresh" id="refresh-btn" title="Lê as planilhas de tráfego e vendas agora e recalcula tudo"><span class="ico">↻</span><span id="refresh-lbl">Atualizar dados</span></button></div>' +
+      '<button type="button" class="refresh" id="refresh-btn" title="Lê agora as planilhas de tráfego e vendas (e a vturb, no claude.ai) e recalcula tudo"><span class="ico">↻</span><span id="refresh-lbl">Atualizar dados</span></button></div>' +
       '<div class="rbar" id="refresh-bar" hidden><span></span></div><div class="rstatus" id="refresh-status" hidden></div>' +
       '<div class="periods" id="periods"></div></div></header>' +
       '<div class="coverage" id="coverage"></div>' +
@@ -1448,6 +1747,9 @@
         '<div class="v2f" id="cri-vol" style="margin-bottom:12px"></div><div id="cri-hook"></div>') +
       card('Anúncios', 'métricas do funil por anúncio (campanha › conjunto › anúncio), como na Otimização V2, com o hook rate entre o CTR e o Connect · reage ao período do topo · hook colorido vs. a média do período · clique num cabeçalho p/ ordenar (melhor→pior) · de novo p/ inverter <span id="cri-ads-more"></span>',
         '<div class="v2f" id="cri-ch" style="margin-bottom:12px"></div><div id="cri-ads"></div>') + '</section>' +
+      // VSL (vturb)
+      '<section class="panel" id="tab-vsl" hidden><div class="sec-h"><div class="sec-t">🎥 VSL: retenção e conversão <span class="hint">vturb · VSLs do MPI · reage ao período do topo · play rate = plays ÷ visitas · ret. 1 min e ret. no pitch = % de quem deu play · conv. VSL = conversões ÷ plays</span></div></div>' +
+      '<div id="vsl-body"></div></section>' +
       // Micro
       '<section class="panel" id="tab-micro" hidden><div class="card"><div class="mhead" id="micro-head"></div><div class="mtiles" id="micro-tiles"></div><div id="micro-chart"></div></div>' +
       card('Filtrar a visão micro — clique numa campanha › conjunto › anúncio', 'o painel acima mostra a tendência (alta/queda) do item selecionado · clique no ▶ p/ abrir os filhos · ▲ verde = subindo, ▼ vermelho = caindo', tbl('micro-tree', 'micro')) + '</section>' +
@@ -1513,6 +1815,7 @@
     safe('v2', () => renderV2(V2I.main, r));
     safe('v2c7', () => renderV2(V2I.c7, r));
     safe('criativos', () => renderCriativos(r));
+    safe('vsl', () => renderVsl(r));
   }
   function renderStatic() {
     const safe = (name, fn) => { try { fn(); } catch (e) { console.error('[MPI] falha ao desenhar ' + name, e); } };

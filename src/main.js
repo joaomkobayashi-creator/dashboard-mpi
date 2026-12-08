@@ -1,7 +1,8 @@
 /* =====================================================================
    MPI · inicialização e botão "Atualizar dados"
-   - No claude.ai (artifact): lê as planilhas pelo conector Google Sheets do próprio usuário
-     e salva os números novos no dashboard publicado (quem abrir depois já vê atualizado).
+   - No claude.ai (artifact): lê as planilhas pelo conector Google Sheets do próprio usuário, depois a vturb
+     pelo conector VTurb (aba VSL e colunas de VSL da Otimização V2, src/vturb.js), e salva os números novos
+     no dashboard publicado (quem abrir depois já vê atualizado).
    - Fora do claude.ai (arquivo no computador): lê as planilhas pelo login Google do navegador
      e guarda os números neste navegador.
    Nada atualiza sozinho: só quando o botão é clicado.
@@ -129,14 +130,34 @@
     }
     return (await local) ? 'guardado neste navegador' : 'não deu para guardar; os números valem até fechar a página';
   }
-  async function apply(model, raw, t0) {
+  const dm = iso => (iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) : '—');
+  // VSL (src/vturb.js): lê a vturb pelo conector VTurb depois das planilhas. Se falhar, fica a VSL da leitura anterior.
+  async function addVsl(model, mcp) {
+    if (!mcp || !window.MPIVturb) return '';
+    const prev = model.vsl || null, first = !(prev && prev.days && prev.days.length);
+    try {
+      status('Lendo a vturb' + (first ? ' pela primeira vez (leva 1 a 2 minutos; se o claude.ai pedir permissão, clique em Permitir)' : '') + '…', '');
+      const v = await MPIVturb.update(mcp, prev, (d, n, t) => { progress(d, n); status('Lendo a vturb: ' + t + '…', ''); });
+      model.vsl = v; delete model.vslErro;
+      return ' · VSL: ' + v.players.length + ' VSL' + (v.players.length === 1 ? '' : 's') + ', de ' + dm(v.de) + ' a ' + dm(v.ate) + (v.falhas ? ' (' + v.falhas + ' dia' + (v.falhas === 1 ? '' : 's') + ' de VSL não vieram; vão na próxima atualização)' : '');
+    } catch (e) {
+      console.error('[MPI] vturb', e);
+      model.vslErro = MPIVturb.errorText(e);
+      return ' · a vturb não foi lida: ' + model.vslErro + (prev ? ' (a aba VSL mostra a leitura anterior)' : '');
+    }
+  }
+  async function apply(model, raw, t0, mcp) {
+    // as planilhas novas aparecem logo; a VSL da leitura anterior fica na tela até a vturb responder
+    if (!model.vsl && current && current.vsl) model.vsl = current.vsl;
     current = model;
     MPIApp.mount(host, model);
     const tot = (model.meta.totals.sales || 0) + (model.google.totals.sales || 0);
+    const vsl = await addVsl(model, mcp);
+    if (vsl) MPIApp.mount(host, model);
     status('Salvando…', '');
     const saved = await persist(model);
     const c7 = raw.ca07Error ? ' · CA07 não foi lida (' + raw.ca07Error + ')' : raw.ca07 ? ' · CA07: ' + NF0.format(raw.ca07.length) + ' linhas' : '';
-    status('✓ Atualizado: ' + NF0.format(tot) + ' vendas de tráfego pago, ' + NF0.format(raw.traffic.length) + ' linhas de tráfego' + c7 + ' (' + Math.round((Date.now() - t0) / 1000) + ' s) · ' + saved + '.', 'ok');
+    status('✓ Atualizado: ' + NF0.format(tot) + ' vendas de tráfego pago, ' + NF0.format(raw.traffic.length) + ' linhas de tráfego' + c7 + vsl + ' (' + Math.round((Date.now() - t0) / 1000) + ' s) · ' + saved + '.', model.vslErro ? 'warn' : 'ok');
   }
   async function refresh() {
     if (busy) return; busy = true; setBusy(true);
@@ -164,10 +185,10 @@
         const pct = x => NF1.format(x * 100) + '%';
         status('Atenção: os números antigos (até ' + drift.cut.split('-').reverse().join('/') + ') mudaram mais do que o normal nesta leitura: vendas ' + pct(drift.ds) + ', faturamento ' + pct(drift.dr) +
           '. Pode ter sido uma edição na planilha durante a leitura. Por segurança nada foi trocado; clique em Atualizar de novo ou salve assim mesmo se a mudança for esperada.', 'warn',
-          { label: 'Salvar assim mesmo', onClick: () => { if (busy) return; busy = true; setBusy(true); apply(model, raw, t0).catch(showError).finally(() => { busy = false; setBusy(false); }); } });
+          { label: 'Salvar assim mesmo', onClick: () => { if (busy) return; busy = true; setBusy(true); apply(model, raw, t0, mcp).catch(showError).finally(() => { busy = false; setBusy(false); }); } });
         return;
       }
-      await apply(model, raw, t0);
+      await apply(model, raw, t0, mcp);
     } catch (e) {
       console.error('[MPI] atualização', e);
       showError(e);
