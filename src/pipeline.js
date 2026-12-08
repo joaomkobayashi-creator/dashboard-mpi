@@ -36,7 +36,19 @@
     },
     CHANNELS: { 'facebook-ads': 'meta', 'google-ads': 'google' },
     PAID_MEDIUM: 'trafego-pago',                   // informativo: a referência classifica só pelo utm_source
-    DOWNSELL_MIN: 60, DOWNSELL_MAX: 150,           // Lastro com valor bruto entre R$ 60 e R$ 150 = downsell
+    // Lastro (oferta pós-compra do MPI). Os preços dependem do ticket do MPI que o aluno acabou de comprar:
+    //   MPI a R$ 92 (até 02/12/2026): upsell R$ 197 e downsell R$ 97
+    //   MPI a R$ 147 (desde 21/11/2026; o único desde 03/12/2026): upsell R$ 297 e downsell R$ 197
+    // Pelo valor bruto: de R$ 60 a R$ 150 = downsell (R$ 97). Acima de R$ 150 e abaixo de R$ 250 (R$ 197) = downsell
+    // quando o aluno veio do MPI a R$ 147, senão upsell. O resto (R$ 297 ou mais e parcelas abaixo de R$ 60) = upsell.
+    DOWNSELL_MIN: 60, DOWNSELL_MAX: 150,
+    LASTRO_197: [150, 250],
+    // Ticket do MPI de quem comprou o Lastro de R$ 197: o das vendas do MPI com a mesma UTM (campanha, conjunto e
+    // anúncio) no mesmo dia, ou na véspera se não houver. MPI de R$ 125 a R$ 200 = R$ 147; de R$ 85 a R$ 125 = R$ 92
+    // (abaixo de R$ 85 são parcelas de compras antigas e não contam). Vale o ticket com mais vendas; sem venda do MPI
+    // ou com empate, vale a data: R$ 147 desde MPI_147_DESDE.
+    MPI_92: [85, 125], MPI_147: [125, 200],
+    MPI_147_DESDE: '2026-12-03',
     // Nomes que são o MESMO anúncio. Se a UTM da venda (utm_content) chega com um desses nomes e esse nome
     // exato não existe na campanha › conjunto do tráfego, a venda vai para o anúncio que tiver um dos outros
     // nomes do grupo, na mesma campanha e no mesmo conjunto. O nome exato sempre tem prioridade.
@@ -184,8 +196,9 @@
     return c.toUpperCase().indexOf('MPI') === 0;              // MDP / MPD / FDI são de outros funis
   }
   // linha de venda canônica: {prod, date, gross, net, src, med, content, term, campaign}
+  // ticket (opcional) = ticketIndex(vendas): diz de qual MPI veio quem comprou o Lastro de R$ 197; sem ele, vale a data
   var own = function (obj, key) { return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : null; };
-  function classify(v) {
+  function classify(v, ticket) {
     var prod = txt(v.prod).trim(), ch = own(CFG.CHANNELS, txt(v.src).trim().toLowerCase());
     if (!ch || !v.date) return null;
     if (own(CFG.MPI_PRODUCTS, prod)) return { kind: 'mpi', ch: ch };
@@ -193,9 +206,40 @@
     if (!k) return null;
     if (k === 'lastro') {
       if (!isMpiLastro(v.campaign)) return null;
-      if (v.gross >= CFG.DOWNSELL_MIN && v.gross <= CFG.DOWNSELL_MAX) k = 'lastro_ds';
+      var g = v.gross;
+      if (g >= CFG.DOWNSELL_MIN && g <= CFG.DOWNSELL_MAX) k = 'lastro_ds';
+      // R$ 197: downsell de quem veio do MPI a R$ 147, upsell de quem veio do MPI a R$ 92
+      else if (g > CFG.LASTRO_197[0] && g < CFG.LASTRO_197[1] && (ticket ? ticket(v) : ticketByDate(v.date)) === 147) k = 'lastro_ds';
     }
     return { kind: 'ob', ch: ch, k: k };
+  }
+  // ticket do MPI (92 ou 147) pelo valor bruto da venda; parcelas e outros valores = 0
+  function mpiTicket(gross) {
+    if (gross >= CFG.MPI_147[0] && gross < CFG.MPI_147[1]) return 147;
+    if (gross >= CFG.MPI_92[0] && gross < CFG.MPI_92[1]) return 92;
+    return 0;
+  }
+  function ticketByDate(date) { return date >= CFG.MPI_147_DESDE ? 147 : 92; }
+  function prevDay(iso) { var t = Date.parse(iso + 'T12:00:00Z'); return isNaN(t) ? '' : new Date(t - 864e5).toISOString().slice(0, 10); }
+  function utmKey(v) { return norm(v.campaign) + '\u0001' + norm(v.term) + '\u0001' + norm(v.content); }
+  // vendas -> fn(venda do Lastro) = ticket do MPI de quem comprou (92 ou 147): o das vendas do MPI com a mesma UTM
+  // no mesmo dia (senão na véspera), pela maioria; sem venda do MPI ou com empate, pela data (CFG.MPI_147_DESDE)
+  function ticketIndex(sales) {
+    var m = {};
+    (sales || []).forEach(function (v) {
+      var c = classify(v), t = c && c.kind === 'mpi' ? mpiTicket(v.gross) : 0;
+      if (!t) return;
+      var k = v.date + '\u0002' + utmKey(v), o = m[k] || (m[k] = { 92: 0, 147: 0 });
+      o[t] += 1;
+    });
+    return function (v) {
+      var k = utmKey(v), days = [v.date, prevDay(v.date)];
+      for (var i = 0; i < days.length; i++) {
+        var o = m[days[i] + '\u0002' + k];
+        if (o) return o[147] > o[92] ? 147 : o[92] > o[147] ? 92 : ticketByDate(v.date);
+      }
+      return ticketByDate(v.date);
+    };
   }
 
   /* ---------------- montagem por origem (Meta / Google) ---------------- */
@@ -338,8 +382,9 @@
     }
     var salesBy = { meta: [], google: [], ca07: [] }, upsBy = { meta: [], google: [], ca07: [] }, bumpsBy = { meta: [], google: [], ca07: [] };
     var ob = {}, ob7 = {};                                   // ob7 = order bump, upsell e downsell das campanhas da CA07
+    var ticket = ticketIndex(input.sales);                   // Lastro de R$ 197: upsell ou downsell conforme o ticket do MPI
     (input.sales || []).forEach(function (v) {
-      var cl = classify(v);
+      var cl = classify(v, ticket);
       if (!cl) return;
       // venda com a UTM antiga de uma campanha renomeada: conta na campanha (e no conjunto) com o nome novo
       var vc = v.campaign, vs = v.term, rn = cl.ch === 'meta' ? renomeia(vc, vs) : null;
@@ -588,6 +633,6 @@
 
   root.MPIPipeline = {
     CFG: CFG, build: build, viaConnector: viaConnector, viaGviz: viaGviz, fromGviz: fromGviz,
-    _test: { num: num, isoDate: isoDate, round2: round2, norm: norm, preDate: preDate, attribute: attribute, buildIndex: buildIndex, classify: classify, sameAd: sameAd }
+    _test: { num: num, isoDate: isoDate, round2: round2, norm: norm, preDate: preDate, attribute: attribute, buildIndex: buildIndex, classify: classify, sameAd: sameAd, mpiTicket: mpiTicket, ticketIndex: ticketIndex }
   };
 })(typeof window !== 'undefined' ? window : this);

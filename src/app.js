@@ -64,7 +64,7 @@
   ];
   const METS = ['spend', 'spendRaw', 'impr', 'clicks', 'lpv', 'checkout', 'sales', 'rev', 'gross'];
   const INVEST_GOAL = 250000;
-  const OB_LABEL = { combo3: 'Combo 3 em 1', exterior: 'Investimentos no Exterior', cripto: 'Criptomoedas', planilhas: 'Planilhas complementares MPI', lastro: 'Lastro · upsell', lastro_ds: 'Lastro · downsell (50%)' };
+  const OB_LABEL = { combo3: 'Combo 3 em 1', exterior: 'Investimentos no Exterior', cripto: 'Criptomoedas', planilhas: 'Planilhas complementares MPI', lastro: 'Lastro · upsell', lastro_ds: 'Lastro · downsell' };
   const OB_KEYS = ['combo3', 'exterior', 'cripto', 'planilhas', 'lastro', 'lastro_ds'];
   const isUp = k => k === 'lastro' || k === 'lastro_ds';
   const isDs = k => k === 'lastro_ds';
@@ -459,7 +459,7 @@
     breakEl.innerHTML = '<div class="grp">Funil pós-compra (upsell → downsell)</div>' + flow +
       '<div class="grp">Order bump (checkout)</div>' + BUMPS.map(row).join('') +
       '<div class="grp">Upsell e downsell (pós-compra)</div>' + UPS.map(row).join('') +
-      '<div class="foot-note">Order bump = produto levado no checkout do MPI. Upsell = oferta pós-compra (Lastro). Downsell = o mesmo Lastro com cerca de 50% de desconto para quem recusou o upsell; a separação é pelo valor da venda (R$ 60 a R$ 150 = downsell). Conversão do downsell = downsell ÷ (vendas MPI − upsell). Faturamento líquido. ROAS c/ OB = só order bump; ROAS c/ OB + Up = order bump + upsell + downsell, divididos pelo investimento' + (noTax ? '' : ' com imposto') + '.</div>';
+      '<div class="foot-note">Order bump = produto levado no checkout do MPI. Upsell = oferta pós-compra (Lastro). Downsell = o mesmo Lastro mais barato, para quem recusou o upsell. Com o MPI a R$ 92: upsell R$ 197 e downsell R$ 97. Com o MPI a R$ 147: upsell R$ 297 e downsell R$ 197 (o ticket sai da venda do MPI no mesmo anúncio e dia). Conversão do downsell = downsell ÷ (vendas MPI − upsell). Faturamento líquido. ROAS c/ OB = só order bump; ROAS c/ OB + Up = order bump + upsell + downsell, divididos pelo investimento' + (noTax ? '' : ' com imposto') + '.</div>';
   }
 
   /* ------------------------------------------------------------------
