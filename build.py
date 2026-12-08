@@ -4,7 +4,7 @@
 Gera:
   index.html                 versão local, arquivo único (abre no Chrome; o botão Atualizar
                              lê as planilhas com o login Google do navegador)
-  artifact/index.html        página publicada no claude.ai (botão Atualizar usa o conector Google Sheets)
+  artifact/index.html        página publicada no claude.ai (botão Atualizar usa os conectores Google Sheets e VTurb)
   artifact/data/snapshot.json  números da última atualização (o próprio dashboard regrava ao atualizar)
 
 Os IDs das planilhas vêm de config.local.json ({"trafego": "...", "vendas": "..."}), que fica só neste
@@ -43,9 +43,9 @@ def main():
         ids = {'trafego': cfg['trafego'].strip(), 'vendas': cfg['vendas'].strip()}
     except (OSError, KeyError, ValueError):
         sys.exit('Falta o config.local.json com os IDs das planilhas: {"trafego": "ID da planilha de tráfego", "vendas": "ID da planilha de vendas"}')
-    css, pipeline, app, main_js = read('styles.css'), read('pipeline.js'), read('app.js'), read('main.js')
+    css, pipeline, vturb, app, main_js = read('styles.css'), read('pipeline.js'), read('vturb.js'), read('app.js'), read('main.js')
     scripts = ('<script>window.MPI_PLANILHAS=' + json_block(ids) + ';</script>\n'
-               '<script>' + pipeline + '</script>\n<script>' + app + '</script>\n<script>' + main_js + '</script>')
+               '<script>' + pipeline + '</script>\n<script>' + vturb + '</script>\n<script>' + app + '</script>\n<script>' + main_js + '</script>')
     body = '<div id="app"><div class="loading">Carregando dashboard…</div></div>\n'
     gblock = '<script type="application/json" id="mpi-google">' + json_block(google) + '</script>\n'
 

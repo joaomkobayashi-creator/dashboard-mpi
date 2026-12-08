@@ -3,7 +3,7 @@
 **Endereço:** https://joaomkobayashi-creator.github.io/dashboard-mpi/
 
 Dashboard de performance do funil MPI (Meta e Google), com as abas Visão Geral, Consolidado, Meta Ads, CA07,
-Google / YouTube, Otimização V2, Otimização V2 · CA07, Criativos, Otimização Micro, Ciclo do Mês e Histórico.
+Google / YouTube, Otimização V2, Otimização V2 · CA07, Criativos, VSL, Otimização Micro, Ciclo do Mês e Histórico.
 
 As abas **CA07** e **Otimização V2 · CA07** mostram só as campanhas da conta de anúncios CA07 (Meta). O investimento
 e as métricas vêm da aba `MPI | META | CA07` da planilha de tráfego. As vendas vêm da planilha de vendas, pela UTM das
@@ -22,6 +22,16 @@ downsell R$ 97. Com o MPI a R$ 147 (o único desde 03/12/2026), o upsell é R$ 2
 R$ 197 conta como downsell quando as vendas do MPI no mesmo anúncio e dia foram a R$ 147. Quando foram a R$ 92, conta
 como upsell. As faixas de valor ficam no começo de `src/pipeline.js` (`DOWNSELL_MIN`, `LASTRO_197`, `MPI_92`,
 `MPI_147`, `MPI_147_DESDE`).
+
+**VSL (vturb).** A aba **VSL** e as colunas Play rate, Ret. 1 min, Ret. pitch e Conv. VSL das Otimizações V2 vêm
+da vturb, das VSLs da pasta "MPI". Só aparecem no dashboard do claude.ai: o botão **Atualizar dados** de lá lê a
+vturb pelo conector VTurb de quem clica (`src/vturb.js`, só leitura). A primeira leitura busca os últimos 14 dias e
+as seguintes só os dias novos, mais hoje e ontem. O site do GitHub não tem acesso à vturb, então a aba explica isso
+e as colunas não aparecem. Play rate = plays ÷ visitas. Ret. 1 min e Ret. pitch = % de quem deu play que passou de
+1:00 e que chegou ao pitch. Conv. VSL = conversões ÷ plays (a vturb liga a compra ao play pelo xcod da Hotmart).
+Na Otimização V2 a ligação é pelo nome da UTM: campanha = utm_campaign, conjunto = utm_term, anúncio = utm_content.
+A vturb não cruza essas UTMs entre si, então um conjunto com o mesmo nome em duas campanhas mostra a soma, e um
+anúncio mostra a soma de todos os conjuntos em que rodou.
 
 **Campanha renomeada.** Quando o gestor troca o nome de uma campanha na Meta, o extrator guarda os dias antigos com
 o nome antigo e as vendas continuam chegando com a UTM antiga. A lista `CAMPANHA_RENOMEADA`, no começo de
@@ -66,6 +76,7 @@ aparecer no Google. Os IDs das planilhas não aparecem no site nem neste reposit
 | `src/app.js`, `src/styles.css` | Telas do dashboard |
 | `src/main-web.js` | Inicialização da versão web (lê `data/snapshot.json`) |
 | `src/main.js` | Inicialização das versões do computador e do claude.ai (o botão lê as planilhas na hora) |
+| `src/vturb.js` | Leitura da vturb pelo conector VTurb do claude.ai (aba VSL e colunas de VSL das Otimizações V2) |
 | `src/google-historico.json` | Histórico fixo do Google Ads (até 30/09/2026) |
 | `scripts/publicar.js` | Monta a versão web. É o que o GitHub roda |
 | `build.py` | Monta a versão do computador (`index.html`) e a do claude.ai (`artifact/`). Precisa do `config.local.json` com os IDs |
