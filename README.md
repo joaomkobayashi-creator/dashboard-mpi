@@ -17,6 +17,12 @@ com o ritmo e a projeção.
 Nos gráficos de linha das duas Otimizações V2, o ROAS por dia é o **ROAS c/OB+Up**: faturamento + order bump +
 upsell + downsell do dia, dividido pelo gasto.
 
+**Upsell e downsell do Lastro.** Os preços dependem do ticket do MPI. Com o MPI a R$ 92, o upsell é R$ 197 e o
+downsell R$ 97. Com o MPI a R$ 147 (o único desde 03/12/2026), o upsell é R$ 297 e o downsell R$ 197. O Lastro de
+R$ 197 conta como downsell quando as vendas do MPI no mesmo anúncio e dia foram a R$ 147. Quando foram a R$ 92, conta
+como upsell. As faixas de valor ficam no começo de `src/pipeline.js` (`DOWNSELL_MIN`, `LASTRO_197`, `MPI_92`,
+`MPI_147`, `MPI_147_DESDE`).
+
 **Campanha renomeada.** Quando o gestor troca o nome de uma campanha na Meta, o extrator guarda os dias antigos com
 o nome antigo e as vendas continuam chegando com a UTM antiga. A lista `CAMPANHA_RENOMEADA`, no começo de
 `src/pipeline.js`, junta os dois nomes. Gasto, métricas, vendas do MPI, order bump, upsell e downsell do nome antigo
