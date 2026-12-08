@@ -3,8 +3,9 @@
    No claude.ai, o botão "Atualizar dados" também lê a vturb pelo conector "VTurb" de quem clica.
    Só leitura: pasta de vídeos, testes A/B, estatísticas por dia e quebras por UTM (campanha, conjunto
    e anúncio). O resultado vai para model.vsl, que a aba VSL e as colunas de VSL da Otimização V2 leem.
-   A primeira leitura busca os últimos BACKFILL_DAYS dias. As seguintes só os dias que faltam, mais hoje
-   e ontem (que ainda mudam). Os dias lidos ficam guardados no próprio dashboard (data/snapshot.json).
+   Janela fixa: só os últimos DAYS dias (hoje incluso) entram nas análises. A primeira leitura busca a janela
+   inteira; as seguintes só os dias que faltam, mais hoje e ontem (que ainda mudam). Os dias lidos ficam
+   guardados no próprio dashboard (data/snapshot.json) e os que saem da janela são apagados.
    Fora do claude.ai (arquivo no computador, site do GitHub) não há conector: a aba VSL explica isso.
 ===================================================================== */
 (function (root) {
@@ -14,10 +15,9 @@
     SERVER: 'VTurb',               // nome do conector no claude.ai
     FOLDER: 'MPI',                 // pasta de players da vturb com as VSLs do MPI (só os players direto nela)
     TZ: 'America/Sao_Paulo',
-    BACKFILL_DAYS: 14,             // primeira leitura: os últimos 14 dias (hoje incluso)
-    KEEP_DAYS: 60,                 // dias guardados no dashboard
+    DAYS: 15,                      // janela da VSL: a leitura busca e o dashboard guarda só os últimos 15 dias (hoje incluso)
     REFRESH_DAYS: 2,               // hoje e ontem são lidos de novo a cada atualização
-    MIN_PLAYS_WINDOW: 50,          // VSL com menos plays que isso nos BACKFILL_DAYS fica de fora (testes internos)
+    MIN_PLAYS_WINDOW: 50,          // VSL com menos plays que isso na janela fica de fora (testes internos)
     MIN_PLAYS_DAY: 20,             // VSL-dia com menos plays fica só com os totais do dia (sem curva nem UTMs)
     MIN_PLAYS_CURVE: 8,            // UTM com menos plays no dia fica sem a retenção de 1 minuto
     MAX_CURVE_VALUES: 50,          // retenção de 1 minuto: até 50 UTMs por campo e dia (25 por chamada)
@@ -288,7 +288,7 @@
   // prev = model.vsl da última atualização (ou null). onProgress(feitos, total, texto)
   async function update(mcp, prev, onProgress) {
     var t0 = Date.now(), count = { n: 0 }, call = caller(mcp, count), canon = canonizer();
-    var today = todayBR(), start = addDays(today, -(CFG.BACKFILL_DAYS - 1)), fresh = addDays(today, -(CFG.REFRESH_DAYS - 1));
+    var today = todayBR(), start = addDays(today, -(CFG.DAYS - 1)), fresh = addDays(today, -(CFG.REFRESH_DAYS - 1));
     var st = decode(prev), tick = function (d, n, t) { if (onProgress) onProgress(d, n, t); };
     tick(0, 1, 'procurando as VSLs do MPI');
     var ids = await findIds(call, st.ids);
@@ -350,11 +350,11 @@
         }
       };
     }), CFG.POOL, function (d, n) { tick(d, n, (first ? 'primeira leitura: ' : '') + d + ' de ' + n + ' dias de VSL'); });
-    // 3) guarda só os últimos KEEP_DAYS dias
-    var cut = addDays(today, -(CFG.KEEP_DAYS - 1));
-    Object.keys(st.days).forEach(function (d) { if (d < cut) { delete st.days[d]; delete st.keys[d]; } });
+    // 3) guarda só a janela: dias antigos (de leituras anteriores) saem das análises
+    Object.keys(st.days).forEach(function (d) { if (d < start) { delete st.days[d]; delete st.keys[d]; } });
+    Object.keys(st.keys).forEach(function (d) { if (d < start) delete st.keys[d]; });
     var now = new Date();
-    return encode(st, { at: now.toISOString(), atBR: stampBR(now), ids: ids, calls: count.n, secs: Math.round((Date.now() - t0) / 1000), falhas: falhas, adiados: adiados });
+    return encode(st, { at: now.toISOString(), atBR: stampBR(now), ids: ids, calls: count.n, secs: Math.round((Date.now() - t0) / 1000), falhas: falhas, adiados: adiados, janela: CFG.DAYS });
   }
 
   // mensagem para o status do botão, por código de erro do conector

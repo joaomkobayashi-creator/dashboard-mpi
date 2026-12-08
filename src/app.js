@@ -1307,6 +1307,7 @@
     (m.keys || []).forEach(k => { const nm = names[k[3]], M = V.idx[k[2]]; if (nm == null || !M || !isISO(k[0])) return;
       const key = normK(nm); (M[key] || (M[key] = { name: nm, rows: [] })).rows.push(k); });
     V.ok = V.dates.length > 0; V.at = m.at || ''; V.atBR = m.atBR || ''; V.de = V.dates[0] || ''; V.ate = V.dates[V.dates.length - 1] || '';
+    V.janela = +m.janela || 0;                          // dias da janela da leitura (src/vturb.js, CFG.DAYS)
     return V;
   }
   const VZ = () => ({ uv: 0, up: 0, cv: 0, rv: 0, pa: 0, pd: 0, r60: 0, rd: 0, cvd: 0, n: 0 });
@@ -1352,7 +1353,7 @@
   }
   function vslV2Note(lvl) {
     const V = ST.VSL, lv = ['da campanha (utm_campaign)', 'do conjunto (utm_term)', 'do anúncio (utm_content)'][lvl];
-    return '<b>Play rate, Ret. 1 min, Ret. pitch e Conv. VSL</b> vêm da vturb (VSLs do MPI), pelo nome ' + lv + ', com dados de ' + ddmm(V.de) + ' a ' + ddmm(V.ate) + ' (lidos em ' + esc(V.atBR || '—') + ')' +
+    return '<b>Play rate, Ret. 1 min, Ret. pitch e Conv. VSL</b> vêm da vturb (VSLs do MPI), pelo nome ' + lv + ', com dados de ' + ddmm(V.de) + ' a ' + ddmm(V.ate) + (V.janela ? ', só os últimos ' + V.janela + ' dias' : '') + ' (lidos em ' + esc(V.atBR || '—') + ')' +
       (lvl === 1 ? ' · a vturb não cruza conjunto com campanha: conjuntos com o mesmo nome em campanhas diferentes mostram a soma' : lvl === 2 ? ' · a vturb não cruza anúncio com conjunto: o anúncio mostra a soma de todos os conjuntos em que rodou' : '') +
       ' · verde/vermelho = acima/abaixo do resto com 95% de confiança · passe o mouse num número p/ ver a base';
   }
@@ -1531,7 +1532,7 @@
     const warn = [];
     if (isISO(r[0]) && r[0] < V.de) warn.push('o período do topo começa antes de ' + ddmm(V.de) + ': a VSL só conta desse dia em diante');
     if (ST.model && ST.model.vslErro) warn.push('a última leitura da vturb falhou (' + esc(ST.model.vslErro) + '); estes números são da leitura anterior');
-    const cov = '<div class="vsl-cov">Dados da vturb de <b>' + ddmm(V.de) + '</b> a <b>' + ddmm(V.ate) + '</b> · lidos em <b>' + esc(V.atBR || '—') + '</b> pelo botão Atualizar dados' + warn.map(w => ' · <span class="warn">' + w + '</span>').join('') + '</div>';
+    const cov = '<div class="vsl-cov">Dados da vturb de <b>' + ddmm(V.de) + '</b> a <b>' + ddmm(V.ate) + '</b>' + (V.janela ? ' (só os últimos ' + V.janela + ' dias)' : '') + ' · lidos em <b>' + esc(V.atBR || '—') + '</b> pelo botão Atualizar dados' + warn.map(w => ' · <span class="warn">' + w + '</span>').join('') + '</div>';
     if (!inP.length) { host.innerHTML = cov + '<div class="card"><div class="empty">Nenhum play nas VSLs do MPI no período escolhido.</div></div>'; return; }
     const chips = '<div class="v2f vsl-bar"><span class="h">VSL:</span><button type="button" class="pbtn' + (S.sel === 'all' ? ' on' : '') + '" data-vsl="all">Todas</button>' +
       inP.map(o => '<button type="button" class="pbtn' + (S.sel === o.p.id ? ' on' : '') + '" data-vsl="' + esc(o.p.id) + '" title="' + esc(o.p.n + (o.p.t ? ' · teste A/B: ' + o.p.t : '')) + '"><span class="dot" style="background:' + vColor(o.p) + '"></span>' +
