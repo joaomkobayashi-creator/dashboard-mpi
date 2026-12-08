@@ -25,8 +25,8 @@ como upsell. As faixas de valor ficam no começo de `src/pipeline.js` (`DOWNSELL
 
 **VSL (vturb).** A aba **VSL** e as colunas Play rate, Ret. 1 min, Ret. pitch e Conv. VSL das Otimizações V2 vêm
 da vturb, das VSLs da pasta "MPI". Só aparecem no dashboard do claude.ai: o botão **Atualizar dados** de lá lê a
-vturb pelo conector VTurb de quem clica (`src/vturb.js`, só leitura). A primeira leitura busca os últimos 14 dias e
-as seguintes só os dias novos, mais hoje e ontem. O site do GitHub não tem acesso à vturb, então a aba explica isso
+vturb pelo conector VTurb de quem clica (`src/vturb.js`, só leitura). As análises usam só os últimos 15 dias
+(`DAYS` em `src/vturb.js`): a primeira leitura busca esses dias e as seguintes só os dias novos, mais hoje e ontem. O site do GitHub não tem acesso à vturb, então a aba explica isso
 e as colunas não aparecem. Play rate = plays ÷ visitas. Ret. 1 min e Ret. pitch = % de quem deu play que passou de
 1:00 e que chegou ao pitch. Conv. VSL = conversões ÷ plays (a vturb liga a compra ao play pelo xcod da Hotmart).
 Na Otimização V2 a ligação é pelo nome da UTM: campanha = utm_campaign, conjunto = utm_term, anúncio = utm_content.
