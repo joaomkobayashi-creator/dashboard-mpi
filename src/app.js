@@ -115,7 +115,7 @@
     ST.OB7 = ((c7.ob && c7.ob.daily) || []).slice();
     ST.C7 = { tab: c7.tab || 'MPI | META | CA07', erro: c7.erro || '' };
     fillUpRev(); fillObRev();
-    ST.VSL = prepVsl(model.vsl);                        // VSL (vturb): só no dashboard do claude.ai
+    ST.VSL = prepVsl(model.vsl);                        // VSL (vturb): conector no claude.ai, API de Analytics no site
     ST.upStart = upStart(); ST.dsStart = dsStart();     // 1º dia de cada oferta (base do Tx Up e do Tx DS)
     const ds = [];
     [ST.META, ST.GOOG, ST.CA07].forEach(S => S.daily.forEach(d => { if (isISO(d.date)) ds.push(d.date); }));
@@ -1277,7 +1277,8 @@
 
   /* ------------------------------------------------------------------
      VSL (vturb): curva de retenção, métricas por dia, ranking de criativos e leituras
-     Os números vêm de model.vsl (src/vturb.js), lido no claude.ai pelo conector VTurb.
+     Os números vêm de model.vsl (src/vturb.js): no claude.ai, lido pelo conector VTurb; no site do GitHub, pela
+     API de Analytics da vturb a cada publicação (scripts/vturb-api.js, segredo VTURB_TOKEN).
      Visitas e plays = sessões únicas · play rate = plays ÷ visitas · ret. 1 min = % de quem deu play que passou de 1:00 ·
      ret. pitch = % de quem deu play que chegou ao pitch · conv. VSL = conversões ÷ plays (vturb, pelo xcod da Hotmart)
   ------------------------------------------------------------------ */
@@ -1308,6 +1309,7 @@
       const key = normK(nm); (M[key] || (M[key] = { name: nm, rows: [] })).rows.push(k); });
     V.ok = V.dates.length > 0; V.at = m.at || ''; V.atBR = m.atBR || ''; V.de = V.dates[0] || ''; V.ate = V.dates[V.dates.length - 1] || '';
     V.janela = +m.janela || 0;                          // dias da janela da leitura (src/vturb.js, CFG.DAYS)
+    V.src = m.src || 'mcp';                             // 'mcp' = conector do claude.ai · 'api' = API de Analytics (site)
     return V;
   }
   const VZ = () => ({ uv: 0, up: 0, cv: 0, rv: 0, pa: 0, pd: 0, r60: 0, rd: 0, cvd: 0, n: 0 });
@@ -1361,7 +1363,7 @@
     const inArt = !!(root.claude && typeof root.claude.use === 'function'), er = ST.model && ST.model.vslErro;
     return card('🎥 VSL', '', '<div class="vsl-empty">' + (er ? '<p class="warn">A última leitura da vturb não deu certo: ' + esc(er) + '.</p>' : '') +
       (inArt ? 'Os números da VSL vêm da vturb. Clique em <b>Atualizar dados</b> (no alto, à direita): além das planilhas, o dashboard lê a vturb pelo conector <b>VTurb</b> da sua conta do claude.ai. Na primeira vez o claude.ai pede permissão para usar a vturb e a leitura leva 1 a 2 minutos; depois, poucos segundos.'
-        : 'Os números da VSL vêm da vturb pelo conector do claude.ai, então só aparecem no dashboard publicado no claude.ai. Esta versão não tem acesso à vturb.') + '</div>');
+        : 'Os números da VSL vêm da vturb. Esta versão lê a vturb sozinha a cada atualização, pela API de Analytics da vturb, quando a chave da API está salva no GitHub (segredo <b>VTURB_TOKEN</b>). Enquanto ela não estiver lá, a VSL só aparece no dashboard do claude.ai.') + '</div>');
   }
   function vslPlayersIn(r) {
     const acc = {};
@@ -1532,7 +1534,7 @@
     const warn = [];
     if (isISO(r[0]) && r[0] < V.de) warn.push('o período do topo começa antes de ' + ddmm(V.de) + ': a VSL só conta desse dia em diante');
     if (ST.model && ST.model.vslErro) warn.push('a última leitura da vturb falhou (' + esc(ST.model.vslErro) + '); estes números são da leitura anterior');
-    const cov = '<div class="vsl-cov">Dados da vturb de <b>' + ddmm(V.de) + '</b> a <b>' + ddmm(V.ate) + '</b>' + (V.janela ? ' (só os últimos ' + V.janela + ' dias)' : '') + ' · lidos em <b>' + esc(V.atBR || '—') + '</b> pelo botão Atualizar dados' + warn.map(w => ' · <span class="warn">' + w + '</span>').join('') + '</div>';
+    const cov = '<div class="vsl-cov">Dados da vturb de <b>' + ddmm(V.de) + '</b> a <b>' + ddmm(V.ate) + '</b>' + (V.janela ? ' (só os últimos ' + V.janela + ' dias)' : '') + ' · lidos em <b>' + esc(V.atBR || '—') + '</b>' + (V.src === 'api' ? ' pela API da vturb (o site relê sozinho a cada atualização)' : ' pelo botão Atualizar dados') + warn.map(w => ' · <span class="warn">' + w + '</span>').join('') + '</div>';
     if (!inP.length) { host.innerHTML = cov + '<div class="card"><div class="empty">Nenhum play nas VSLs do MPI no período escolhido.</div></div>'; return; }
     const chips = '<div class="v2f vsl-bar"><span class="h">VSL:</span><button type="button" class="pbtn' + (S.sel === 'all' ? ' on' : '') + '" data-vsl="all">Todas</button>' +
       inP.map(o => '<button type="button" class="pbtn' + (S.sel === o.p.id ? ' on' : '') + '" data-vsl="' + esc(o.p.id) + '" title="' + esc(o.p.n + (o.p.t ? ' · teste A/B: ' + o.p.t : '')) + '"><span class="dot" style="background:' + vColor(o.p) + '"></span>' +

@@ -2,7 +2,8 @@
    MPI · versão publicada na web (GitHub Pages)
    Os números vêm de data/snapshot.json. O GitHub regrava esse arquivo sozinho a cada 30 minutos
    (lê as planilhas, recalcula e publica: .github/workflows/publicar.yml). Esta página não lê as
-   planilhas e não tem os IDs delas.
+   planilhas e não tem os IDs delas. A VSL (aba VSL e colunas da Otimização V2) vem no mesmo arquivo:
+   o GitHub lê a vturb pela API de Analytics (scripts/vturb-api.js) quando existe o segredo VTURB_TOKEN.
    O botão "Atualizar" e a checagem automática (a cada 10 minutos, com a aba visível) só buscam
    a versão mais nova já publicada.
 ===================================================================== */

@@ -6,7 +6,8 @@
    Janela fixa: só os últimos DAYS dias (hoje incluso) entram nas análises. A primeira leitura busca a janela
    inteira; as seguintes só os dias que faltam, mais hoje e ontem (que ainda mudam). Os dias lidos ficam
    guardados no próprio dashboard (data/snapshot.json) e os que saem da janela são apagados.
-   Fora do claude.ai (arquivo no computador, site do GitHub) não há conector: a aba VSL explica isso.
+   No site do GitHub não há conector: scripts/publicar.js roda esta mesma leitura pela API de Analytics
+   da vturb (scripts/vturb-api.js, chave no segredo VTURB_TOKEN). Sem a chave, a aba VSL do site explica isso.
 ===================================================================== */
 (function (root) {
   'use strict';
@@ -27,7 +28,8 @@
   };
   // erros que nenhuma nova tentativa resolve: param a leitura inteira
   var FATAL = { needs_reauth: 1, server_not_connected: 1, not_in_manifest: 1, approval_required: 1, blocked_by_policy: 1, selection_required: 1,
-    consent_required: 1, not_granted: 1, capability_disabled: 1, capability_removed: 1, held_export: 1, user_changed: 1, server_not_found: 1 };
+    consent_required: 1, not_granted: 1, capability_disabled: 1, capability_removed: 1, held_export: 1, user_changed: 1, server_not_found: 1,
+    quota_exceeded: 1 };
 
   /* ---------------- utilidades ---------------- */
   function txt(x) { return x == null ? '' : String(x); }
@@ -286,10 +288,12 @@
 
   /* ---------------- atualização ---------------- */
   // prev = model.vsl da última atualização (ou null). onProgress(feitos, total, texto)
+  // mcp = conector do claude.ai, ou scripts/vturb-api.js no site (source 'api'), que responde no mesmo formato
   async function update(mcp, prev, onProgress) {
-    var t0 = Date.now(), count = { n: 0 }, call = caller(mcp, count), canon = canonizer();
+    var t0 = Date.now(), count = { n: 0 }, call = caller(mcp, count), canon = canonizer(), src = (mcp && mcp.source) || 'mcp';
     var today = todayBR(), start = addDays(today, -(CFG.DAYS - 1)), fresh = addDays(today, -(CFG.REFRESH_DAYS - 1));
     var st = decode(prev), tick = function (d, n, t) { if (onProgress) onProgress(d, n, t); };
+    if (prev && (prev.src || 'mcp') !== src) st.ids = null;   // ids de empresa e pasta de outra fonte (conector x API) não servem
     tick(0, 1, 'procurando as VSLs do MPI');
     var ids = await findIds(call, st.ids);
     var videos = await allPages(call, 'list_videos', { company_id: ids.company, folder_id: ids.folder, per_page: 100 }, 'videos');
@@ -313,7 +317,8 @@
         var p = st.players[pid] || (st.players[pid] = {});
         p.n = names[pid]; p.t = t.t || ''; p.pct = t.pct != null ? t.pct : null; p.on = !!t.on;
         if (curve.length) p.dur = num(curve[curve.length - 1].second);
-        var ps = num(s.pitch_audience) > 0 ? pitchSecond(curve, num(s.pitch_retention)) : null;
+        // a API informa o segundo do pitch; o conector, não (vem da curva)
+        var ps = s.pitch_second != null ? num(s.pitch_second) : num(s.pitch_audience) > 0 ? pitchSecond(curve, num(s.pitch_retention)) : null;
         if (ps != null) p.pitch = ps;
         (s.daily || []).forEach(function (d) {
           if (!isISO(d.day)) return;
@@ -354,12 +359,14 @@
     Object.keys(st.days).forEach(function (d) { if (d < start) { delete st.days[d]; delete st.keys[d]; } });
     Object.keys(st.keys).forEach(function (d) { if (d < start) delete st.keys[d]; });
     var now = new Date();
-    return encode(st, { at: now.toISOString(), atBR: stampBR(now), ids: ids, calls: count.n, secs: Math.round((Date.now() - t0) / 1000), falhas: falhas, adiados: adiados, janela: CFG.DAYS });
+    return encode(st, { src: src, at: now.toISOString(), atBR: stampBR(now), ids: ids, calls: count.n, secs: Math.round((Date.now() - t0) / 1000), falhas: falhas, adiados: adiados, janela: CFG.DAYS });
   }
 
   // mensagem para o status do botão, por código de erro do conector
   function errorText(e) {
     var c = e && e.code, m = (e && e.message) || String(e);
+    if (e && e.api) return m;      // erros da API de Analytics (site do GitHub) já vêm explicados
+    if (c === 'quota_exceeded') return 'a cota da vturb acabou por hoje';
     if (c === 'server_not_connected' || c === 'server_not_found') return 'o conector VTurb não está no seu claude.ai (Configurações → Conectores)';
     if (c === 'not_in_manifest') return 'a vturb está desligada nas permissões deste dashboard';
     if (c === 'approval_required' || c === 'consent_required' || c === 'not_granted') return 'o acesso à vturb não foi permitido (clique em Atualizar e escolha Permitir)';
