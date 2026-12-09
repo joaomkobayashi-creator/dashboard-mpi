@@ -5,11 +5,14 @@
       (as mesmas consultas do botão "Atualizar dados": src/pipeline.js, CFG.GVIZ_*).
       Da planilha de tráfego lê as abas MPI | META e MPI | META | CA07 (esta é opcional).
    2. Recalcula o dashboard com o mesmo src/pipeline.js.
-   3. Grava o site em <pasta>: index.html, data/snapshot.json e robots.txt.
+   3. Com VTURB_TOKEN, lê a VSL na vturb pela API de Analytics (scripts/vturb-api.js) com a mesma
+      lógica do botão do claude.ai (src/vturb.js). Os dias já publicados são reaproveitados: cada rodada
+      só lê hoje, ontem e os dias que faltam. Se a vturb falhar, o site sai com a VSL da rodada anterior.
+   4. Grava o site em <pasta>: index.html, data/snapshot.json e robots.txt.
 
    uso: node scripts/publicar.js [pasta]          (padrão: _site)
    IDs das planilhas: variáveis PLANILHA_TRAFEGO e PLANILHA_VENDAS (no GitHub: Settings > Secrets);
-   sem elas, usa o config.local.json deste computador.
+   sem elas, usa o config.local.json deste computador. Chave da vturb: segredo VTURB_TOKEN (opcional).
    Trava de segurança: com SITE_URL, compara com os números publicados e não publica se o passado
    (até 7 dias antes do último dia) mudou mais de 3%. FORCAR=true desliga a trava.
 ===================================================================== */
@@ -71,6 +74,42 @@ function historyDrift(prev, next) {
   return ds > 0.03 || dr > 0.03 ? { ds, dr, a, b, cut } : null;
 }
 
+// VSL: lê a vturb pela API de Analytics com a lógica de src/vturb.js; anterior = snapshot publicado (ou null)
+async function lerVsl(box, model, anterior) {
+  const token = (process.env.VTURB_TOKEN || '').trim();
+  if (!token) { console.log('VSL: sem o segredo VTURB_TOKEN, a aba VSL do site fica sem números'); return ''; }
+  new Function('window', read('vturb.js'))(box);
+  const V = box.MPIVturb, prev = (anterior && anterior.vsl) || null;
+  V.CFG.MAX_SECS = +process.env.VSL_MAX_SECS || 420;      // os dias que não couberem vêm na rodada seguinte
+  const api = require('./vturb-api.js')(token, { tz: V.CFG.TZ, base: process.env.VTURB_API_URL || undefined });
+  const ddmm = d => (d ? d.slice(8, 10) + '/' + d.slice(5, 7) : '—');
+  console.log('Lendo a VSL na vturb (API de Analytics)…');
+  const q = await api.cota().catch(e => { console.log('  cota da API: não deu para ler (' + V.errorText(e) + ')'); return null; });
+  if (q) console.log('  cota da API antes: ' + q.texto);
+  if (q && q.diaRestante != null && q.diaRestante < 150) {
+    console.log('  AVISO: a cota diária da API da vturb está no fim; a VSL fica como na rodada anterior');
+    if (prev) model.vsl = prev;
+    return token;
+  }
+  let ultimo = Date.now();
+  try {
+    const vsl = await V.update(api, prev, (d, n, t) => { if (Date.now() - ultimo > 20000) { ultimo = Date.now(); console.log('  ' + t); } });
+    model.vsl = vsl;
+    const det = vsl.days.filter(x => x.det).length;
+    console.log('  VSL: ' + vsl.players.length + ' VSLs, ' + ddmm(vsl.de) + ' a ' + ddmm(vsl.ate) + ' · ' + det + ' de ' + vsl.days.length + ' VSL-dias com curva e UTMs · ' +
+      NF.format(vsl.keys.length) + ' linhas por UTM · ' + vsl.calls + ' chamadas em ' + vsl.secs + ' s' +
+      (vsl.falhas ? ' · ' + vsl.falhas + ' dias falharam' : '') + (vsl.adiados ? ' · ' + vsl.adiados + ' dias ficaram para a próxima rodada' : ''));
+  } catch (e) {
+    const msg = V.errorText(e);
+    console.log('  AVISO: a leitura da vturb falhou (' + msg + '). ' + (prev ? 'O site sai com a VSL da rodada anterior.' : 'A aba VSL fica sem números nesta rodada.'));
+    if (prev) model.vsl = prev;
+    model.vslErro = msg;
+  }
+  const q2 = await api.cota().catch(() => null);
+  if (q2) console.log('  cota da API depois: ' + q2.texto);
+  return token;
+}
+
 function pagina() {
   const TITLE = 'MPI · Dashboard de Vendas';
   const FONTS = 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@1,500;1,600&display=swap';
@@ -123,15 +162,17 @@ async function main() {
     throw new Error('a leitura veio incompleta (' + raw.traffic.length + ' linhas de tráfego, ' + raw.sales.length + ' de vendas). O site continua com a versão anterior');
 
   const site = (process.env.SITE_URL || '').trim();
+  // versão publicada agora: para a trava e para reaproveitar os dias de VSL já lidos
+  const prev = site ? await fetch(site.replace(/\/?$/, '/') + 'data/snapshot.json?t=' + Date.now(), { signal: AbortSignal.timeout(60000) })
+    .then(r => (r.ok ? r.json() : null)).catch(() => null) : null;
   if (site && process.env.FORCAR !== 'true') {
-    const prev = await fetch(site.replace(/\/?$/, '/') + 'data/snapshot.json?t=' + Date.now(), { signal: AbortSignal.timeout(60000) })
-      .then(r => (r.ok ? r.json() : null)).catch(() => null);
     const d = historyDrift(prev, model);
     if (d) throw new Error('os números antigos (até ' + d.cut.split('-').reverse().join('/') + ') mudaram mais do que o normal: vendas ' + PCT(d.ds) +
       ', faturamento ' + PCT(d.dr) + '. Pode ter sido uma edição na planilha durante a leitura; o site continua com a versão anterior e a próxima rodada tenta de novo. ' +
       'Se a mudança for esperada: Actions > Publicar dashboard > Run workflow, marcando "forcar"');
     console.log(prev ? '  trava de segurança: ok (passado igual ao publicado)' : '  trava de segurança: ainda não há versão publicada para comparar');
   }
+  const token = await lerVsl(box, model, prev);
 
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(path.join(OUT, 'data'), { recursive: true });
@@ -141,6 +182,8 @@ async function main() {
   const all = fs.readdirSync(OUT, { recursive: true }).map(f => path.join(OUT, String(f))).filter(f => fs.statSync(f).isFile());
   if (all.some(f => { const s = fs.readFileSync(f, 'utf8'); return s.includes(ids.trafego) || s.includes(ids.vendas); }))
     throw new Error('um ID de planilha apareceu nos arquivos do site; nada foi publicado');
+  if (token && all.some(f => fs.readFileSync(f, 'utf8').includes(token)))
+    throw new Error('a chave da vturb apareceu nos arquivos do site; nada foi publicado');
   console.log('Site montado em ' + path.relative(process.cwd(), OUT) + ': ' + all.map(f => path.relative(OUT, f) + ' (' + NF.format(fs.statSync(f).size) + ' bytes)').join(', '));
 }
 
