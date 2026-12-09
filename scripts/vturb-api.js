@@ -16,6 +16,7 @@ const UV = 'total_viewed_session_uniq', UP = 'total_started_session_uniq';   // 
 
 const n = x => { const v = +x; return isFinite(v) ? v : 0; };
 const r2 = v => Math.round(v * 100) / 100;
+const nk = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase();   // nome para comparar
 const ini = d => String(d).slice(0, 10) + ' 00:00:00';
 const fim = d => String(d).slice(0, 10) + ' 23:59:59';
 // valor de UTM guardado cru (da URL): "MPI+%7C+E4-VEN" -> "MPI | E4-VEN"
@@ -56,8 +57,8 @@ function grupos(j) {
     arr = Object.keys(j).filter(k => j[k] && typeof j[k] === 'object').map(k => ({ group_key: k, group_values: j[k] }));
   const pick = (o, ks) => { for (const k of ks) if (o && o[k] != null) return o[k]; return undefined; };
   return arr.filter(g => g && typeof g === 'object').map(g => ({
-    chave: pick(g, ['group_key', 'key', 'value', 'grouped_field', 'field_value']),
-    pts: pontos(pick(g, ['group_values', 'grouped_timed', 'values', 'data', 'timed']) || []) }));
+    chave: pick(g, ['grouped_key', 'group_key', 'key', 'value', 'grouped_field', 'field_value']),
+    pts: pontos(pick(g, ['grouped_values', 'group_values', 'grouped_timed', 'values', 'data', 'timed']) || []) }));
 }
 // estrutura de uma resposta, sem textos (para o log do GitHub, que é público): nomes dos campos, tamanhos e números
 function forma(x, d) {
@@ -218,20 +219,27 @@ module.exports = function vturbApi(token, opts) {
     amostra(caminho, j);
     return j && !Array.isArray(j) && j.grouped_field !== undefined ? [j] : lista(j, ['data', 'rows', 'groups']);
   }
-  // breakdown / stats: todos os valores do campo no período, com o nome já decodificado
-  async function quebra(i) {
-    const mapa = crus[chaveCrus(i)] = {}, por = {};
-    (await porCampo(i, '/sessions/stats_by_field', 'field')).forEach(r => {
-      const cru = r.grouped_field == null ? '' : String(r.grouped_field), v = decod(cru), x = linha(r, v);
-      (mapa[v] || (mapa[v] = [])).push(cru);
-      if (por[v]) soma(por[v], x); else por[v] = x;
+  // junta as linhas cruas (o mesmo nome com codificações diferentes na URL) e guarda os valores crus de cada nome
+  function porValor(i, campo, lst) {
+    const mapa = crus[chaveCrus(Object.assign({}, i, { field: campo }))] = {}, por = {};
+    lst.forEach(r => {
+      const cru = r.grouped_field == null ? '' : String(r.grouped_field), v = decod(cru), k = nk(v), x = linha(r, v);
+      (mapa[k] || (mapa[k] = [])).push(cru);
+      if (por[k]) soma(por[k], x); else por[k] = x;
     });
-    return { rows: Object.keys(por).map(v => por[v]) };
+    return Object.keys(por).map(k => por[k]);
+  }
+  // breakdown / stats: todos os valores da UTM no período, com o nome já decodificado. As UTMs ficam em
+  // /traffic_origin/stats (parâmetros da URL); /sessions/stats_by_field fica como plano B
+  async function quebra(i) {
+    let lst = await porCampo(i, '/traffic_origin/stats', 'query_key');
+    if (!lst.length) lst = await porCampo(i, '/sessions/stats_by_field', 'field');
+    return { rows: porValor(i, i.field, lst) };
   }
   // breakdown / engagement: quantos passaram de cada segundo, por valor (o que src/vturb.js usa é o total e quem passou de 1 min)
   async function retencaoPorValor(i) {
     const mapa = crus[chaveCrus(i)] || {}, de = {}, valores = [];
-    (i.values || []).forEach(v => { (mapa[v] || [v]).forEach(c => { if (!(c in de)) { de[c] = v; valores.push(c); } }); });
+    (i.values || []).forEach(v => { (mapa[nk(v)] || [v]).forEach(c => { if (!(c in de)) { de[c] = v; valores.push(c); } }); });
     if (!valores.length) return { rows: [] };
     const corpo = c => Object.assign({ player_id: i.player_id, field: c, values: valores }, periodo(i));
     let campo = i.field === 'utm_campaign' ? campoCampanha || 'utm_campaign' : i.field, j;
@@ -255,10 +263,10 @@ module.exports = function vturbApi(token, opts) {
     });
     return { rows: Object.keys(por).map(v => ({ value: v, by_second: [{ second: 0, sessions: por[v].tot - por[v].m1 }, { second: 60, sessions: por[v].m1 }] })) };
   }
-  // traffic_keys (só se a quebra vier vazia): mesma métrica pelo parâmetro cru da URL
+  // traffic_keys (só se a quebra vier vazia): a mesma leitura pelo parâmetro da URL
   async function chaves(i) {
     if (n(i.page) > 1) return { rows: [], pagination: { total: 0 } };
-    const rows = (await porCampo(i, '/traffic_origin/stats', 'query_key')).map(r => linha(r, r.grouped_field == null ? '' : String(r.grouped_field)));
+    const rows = porValor(i, i.query_key, await porCampo(i, '/traffic_origin/stats', 'query_key'));
     return { rows, pagination: { total: rows.length } };
   }
 
@@ -296,6 +304,6 @@ module.exports = function vturbApi(token, opts) {
     return { payload: await f(input || {}) };
   }
   // versao: muda quando a leitura muda; o site relê a janela inteira quando a versão gravada é outra
-  return { source: 'api', versao: 2, callTool, cota, chamadas: () => chamadas };
+  return { source: 'api', versao: 3, callTool, cota, chamadas: () => chamadas };
 };
 module.exports._test = { decod, alcance, curva, pontos, grupos };
