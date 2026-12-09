@@ -26,7 +26,7 @@ concurrency:
 jobs:
   publicar:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -44,6 +44,8 @@ jobs:
         env:
           PLANILHA_TRAFEGO: ${{ secrets.PLANILHA_TRAFEGO }}
           PLANILHA_VENDAS: ${{ secrets.PLANILHA_VENDAS }}
+          # chave da API de Analytics da vturb (aba VSL); sem ela, o site sai sem os números da VSL
+          VTURB_TOKEN: ${{ secrets.VTURB_TOKEN }}
           SITE_URL: ${{ steps.pages.outputs.base_url }}
           # mudança de código (push) e "forcar" pulam a trava que compara com os números publicados
           FORCAR: ${{ github.event_name == 'push' || inputs.forcar == true }}
