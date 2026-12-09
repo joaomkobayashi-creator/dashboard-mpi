@@ -236,11 +236,40 @@ module.exports = function vturbApi(token, opts) {
     if (!lst.length) lst = await porCampo(i, '/sessions/stats_by_field', 'field');
     return { rows: porValor(i, i.field, lst) };
   }
-  // breakdown / engagement: quantos passaram de cada segundo, por valor (o que src/vturb.js usa é o total e quem passou de 1 min)
+  // breakdown / engagement: quantos passaram de 1 min, por valor (é o que src/vturb.js usa). Cada valor vai nas duas
+  // grafias, a crua da URL e o nome decodificado, porque a retenção por campo pode estar guardada de um jeito ou de
+  // outro; fica a grafia que trouxer mais gente (se as duas trazem os mesmos, não soma duas vezes)
+  let diag = 0;
   async function retencaoPorValor(i) {
-    const mapa = crus[chaveCrus(i)] || {}, de = {}, valores = [];
-    (i.values || []).forEach(v => { (mapa[nk(v)] || [v]).forEach(c => { if (!(c in de)) { de[c] = v; valores.push(c); } }); });
-    if (!valores.length) return { rows: [] };
+    const mapa = crus[chaveCrus(i)] || {}, cand = {}, pedir = [];
+    const poe = (c, v, tipo) => { if (!(c in cand)) { cand[c] = { v, tipo }; pedir.push(c); } };
+    // o nome decodificado vai também com os espaços exatos da URL (ex.: "VSL 26 |  | TICKET"), sem juntar espaços
+    const exato = c => { try { return decodeURIComponent(String(c).replace(/\+/g, ' ')); } catch (e) { return String(c); } };
+    (i.values || []).forEach(v => {
+      (mapa[nk(v)] || []).forEach(c => poe(c, v, 'cru'));
+      (mapa[nk(v)] || []).forEach(c => poe(exato(c), v, 'nome'));
+      poe(v, v, 'nome');
+    });
+    if (!pedir.length) return { rows: [] };
+    const linhas = [];
+    for (let k = 0; k < pedir.length; k += 25) linhas.push(...await retencaoDe(i, pedir.slice(k, k + 25)));
+    const porNk = {}, por = {};
+    Object.keys(cand).forEach(c => { const k = nk(decod(c)); if (!porNk[k]) porNk[k] = cand[c]; });
+    linhas.forEach(g => {
+      const cru = g.chave == null ? '' : String(g.chave), c = cand[cru] || porNk[nk(decod(cru))]; if (!c) return;
+      const tipo = cand[cru] ? cand[cru].tipo : 'nome', R = alcance(g.pts, modo || 'hist');
+      const o = por[c.v] || (por[c.v] = { cru: [0, 0], nome: [0, 0] }); o[tipo][0] += R(0); o[tipo][1] += R(60);
+    });
+    if (diag < 6) {
+      diag++; const os = Object.values(por);
+      log('  retenção por ' + i.field + ': ' + os.length + ' de ' + (i.values || []).length + ' valores voltaram (pela grafia da URL ' +
+        os.filter(o => o.cru[0] > 0).length + ', pelo nome ' + os.filter(o => o.nome[0] > 0).length + ')');
+    }
+    return { rows: Object.keys(por).map(v => { const o = por[v], x = o.nome[0] > o.cru[0] ? o.nome : o.cru;
+      return { value: v, by_second: [{ second: 0, sessions: x[0] - x[1] }, { second: 60, sessions: x[1] }] }; }) };
+  }
+  // uma chamada da retenção por campo (troca para "utm_campain" se a API só aceitar esse nome)
+  async function retencaoDe(i, valores) {
     const corpo = c => Object.assign({ player_id: i.player_id, field: c, values: valores }, periodo(i));
     let campo = i.field === 'utm_campaign' ? campoCampanha || 'utm_campaign' : i.field, j;
     try { j = await http('POST', '/times/user_engagement_by_field', corpo(campo)); }
@@ -256,12 +285,7 @@ module.exports = function vturbApi(token, opts) {
       if (grupos(j2).length) { campo = 'utm_campain'; linhas = grupos(j2); }
     }
     if (i.field === 'utm_campaign' && linhas.length) campoCampanha = campo;
-    const por = {};
-    linhas.forEach(g => {
-      const cru = g.chave == null ? '' : String(g.chave), v = de[cru] != null ? de[cru] : decod(cru), R = alcance(g.pts, modo || 'hist');
-      const o = por[v] || (por[v] = { tot: 0, m1: 0 }); o.tot += R(0); o.m1 += R(60);
-    });
-    return { rows: Object.keys(por).map(v => ({ value: v, by_second: [{ second: 0, sessions: por[v].tot - por[v].m1 }, { second: 60, sessions: por[v].m1 }] })) };
+    return linhas;
   }
   // traffic_keys (só se a quebra vier vazia): a mesma leitura pelo parâmetro da URL
   async function chaves(i) {
@@ -304,6 +328,6 @@ module.exports = function vturbApi(token, opts) {
     return { payload: await f(input || {}) };
   }
   // versao: muda quando a leitura muda; o site relê a janela inteira quando a versão gravada é outra
-  return { source: 'api', versao: 3, callTool, cota, chamadas: () => chamadas };
+  return { source: 'api', versao: 4, callTool, cota, chamadas: () => chamadas };
 };
 module.exports._test = { decod, alcance, curva, pontos, grupos };
