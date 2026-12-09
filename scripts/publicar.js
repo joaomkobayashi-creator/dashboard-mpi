@@ -79,9 +79,12 @@ async function lerVsl(box, model, anterior) {
   const token = (process.env.VTURB_TOKEN || '').trim();
   if (!token) { console.log('VSL: sem o segredo VTURB_TOKEN, a aba VSL do site fica sem números'); return ''; }
   new Function('window', read('vturb.js'))(box);
-  const V = box.MPIVturb, prev = (anterior && anterior.vsl) || null;
+  const V = box.MPIVturb;
   V.CFG.MAX_SECS = +process.env.VSL_MAX_SECS || 420;      // os dias que não couberem vêm na rodada seguinte
   const api = require('./vturb-api.js')(token, { tz: V.CFG.TZ, base: process.env.VTURB_API_URL || undefined });
+  // dias lidos por outra versão da ponte com a API não servem (a leitura mudou): a janela é relida inteira
+  const prev = anterior && anterior.vsl && anterior.vsl.apiv === api.versao ? anterior.vsl : null;
+  if (anterior && anterior.vsl && !prev) console.log('VSL: a leitura da API mudou desde a última publicação; os 15 dias serão lidos de novo');
   const ddmm = d => (d ? d.slice(8, 10) + '/' + d.slice(5, 7) : '—');
   console.log('Lendo a VSL na vturb (API de Analytics)…');
   const q = await api.cota().catch(e => { console.log('  cota da API: não deu para ler (' + V.errorText(e) + ')'); return null; });
@@ -94,6 +97,7 @@ async function lerVsl(box, model, anterior) {
   let ultimo = Date.now();
   try {
     const vsl = await V.update(api, prev, (d, n, t) => { if (Date.now() - ultimo > 20000) { ultimo = Date.now(); console.log('  ' + t); } });
+    vsl.apiv = api.versao;
     model.vsl = vsl;
     const det = vsl.days.filter(x => x.det).length;
     console.log('  VSL: ' + vsl.players.length + ' VSLs, ' + ddmm(vsl.de) + ' a ' + ddmm(vsl.ate) + ' · ' + det + ' de ' + vsl.days.length + ' VSL-dias com curva e UTMs · ' +

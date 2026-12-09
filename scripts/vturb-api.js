@@ -30,11 +30,41 @@ function lista(j, chaves) {
   if (j && typeof j === 'object') for (const k of chaves) if (Array.isArray(j[k])) return j[k];
   return [];
 }
-// grouped_timed (quantos chegaram a cada segundo) -> função R(t) = quantos chegaram ao segundo t
-function alcance(gt) {
-  const pts = lista(gt, ['grouped_timed', 'group_values', 'data']).map(x => [n(x.timed), n(x.total_users)]).filter(x => x[0] >= 0).sort((a, b) => a[0] - b[0]);
-  for (let i = 1; i < pts.length; i++) if (pts[i][1] > pts[i - 1][1]) pts[i][1] = pts[i - 1][1];   // quem chegou mais longe também passou antes
-  return t => { for (let i = 0; i < pts.length; i++) if (pts[i][0] >= t) return pts[i][1]; return 0; };
+// série de retenção [[segundo, usuários]] (a documentação chama de grouped_timed: [{ timed, total_users }])
+function pontos(x) {
+  const pick = (o, ks) => { for (const k of ks) if (o[k] != null) return o[k]; return undefined; };
+  return lista(x, ['grouped_timed', 'group_values', 'data', 'values', 'timed'])
+    .map(p => [n(pick(p, ['timed', 'second', 'time'])), n(pick(p, ['total_users', 'users', 'sessions', 'total']))])
+    .filter(p => p[0] >= 0).sort((a, b) => a[0] - b[0]);
+}
+// R(t) = quantos chegaram ao segundo t. Modo 'hist': a API manda quantos pararam em cada segundo (R = soma de t em
+// diante). Modo 'acum': manda quantos chegaram a cada segundo (a série nunca sobe).
+function alcance(pts, modo) {
+  if (modo === 'acum') {
+    const p = pts.map(x => x.slice());
+    for (let i = 1; i < p.length; i++) if (p[i][1] > p[i - 1][1]) p[i][1] = p[i - 1][1];
+    return t => { for (let i = 0; i < p.length; i++) if (p[i][0] >= t) return p[i][1]; return 0; };
+  }
+  const suf = new Array(pts.length + 1).fill(0);
+  for (let i = pts.length - 1; i >= 0; i--) suf[i] = suf[i + 1] + pts[i][1];
+  return t => { for (let i = 0; i < pts.length; i++) if (pts[i][0] >= t) return suf[i]; return 0; };
+}
+// retenção por valor: lista de { group_key, group_values } (documentação); aceita também { valor: série } e nomes parecidos
+function grupos(j) {
+  let arr = lista(j, ['data', 'rows', 'groups', 'result', 'results']);
+  if (!arr.length && j && typeof j === 'object' && !Array.isArray(j))
+    arr = Object.keys(j).filter(k => j[k] && typeof j[k] === 'object').map(k => ({ group_key: k, group_values: j[k] }));
+  const pick = (o, ks) => { for (const k of ks) if (o && o[k] != null) return o[k]; return undefined; };
+  return arr.filter(g => g && typeof g === 'object').map(g => ({
+    chave: pick(g, ['group_key', 'key', 'value', 'grouped_field', 'field_value']),
+    pts: pontos(pick(g, ['group_values', 'grouped_timed', 'values', 'data', 'timed']) || []) }));
+}
+// estrutura de uma resposta, sem textos (para o log do GitHub, que é público): nomes dos campos, tamanhos e números
+function forma(x, d) {
+  d = d || 0;
+  if (Array.isArray(x)) return 'lista[' + x.length + ']' + (x.length && d < 3 ? ' de ' + forma(x[0], d + 1) : '');
+  if (x && typeof x === 'object') return '{' + Object.keys(x).slice(0, 12).map(k => k + ': ' + forma(x[k], d + 1)).join(', ') + '}';
+  return typeof x === 'number' ? String(x) : typeof x;
 }
 // curva no formato do conector: [{ second, dropped_here, retention }] em faixas de 5 s, mais o ponto do fim do vídeo
 function curva(R, dur) {
@@ -50,9 +80,23 @@ module.exports = function vturbApi(token, opts) {
   const doFetch = opts.fetch || ((u, o) => fetch(u, o));
   const sleep = opts.sleep || (ms => new Promise(ok => setTimeout(ok, ms)));
   const now = opts.now || (() => Date.now());
+  const log = opts.log || (s => console.log(s));
   const TZ = opts.tz || 'America/Sao_Paulo';
   let porMinuto = opts.perMinute || 50, enviados = [], fila = Promise.resolve(), chamadas = 0;
-  let players = null, campoCampanha = null;
+  let players = null, campoCampanha = null, modo = null;
+  const vistos = {};
+  function amostra(caminho, j, extra) { if (vistos[caminho]) return; vistos[caminho] = 1; log('  amostra ' + caminho + ': ' + forma(j).slice(0, 700) + (extra ? ' · ' + extra : '')); }
+  // o formato da curva é descoberto na primeira curva grande e vale para a leitura toda. O certo é o que bate com
+  // os plays do período: num histograma a soma dá os plays; no acumulado, o primeiro ponto
+  function descobre(pts, plays) {
+    if (modo || !pts.length) return;
+    let tot = 0, sobe = 0; pts.forEach((p, i) => { tot += p[1]; if (i && p[1] > pts[i - 1][1]) sobe++; });
+    if (tot < 200 || pts.length < 20) return;
+    const primeiro = pts[0][1], dist = x => Math.abs(Math.log(Math.max(x, 1e-9) / plays));
+    modo = plays > 0 ? (dist(tot) < dist(primeiro) ? 'hist' : 'acum') : (sobe / (pts.length - 1) > 0.15 ? 'hist' : 'acum');
+    log('  curva da API: ' + (modo === 'hist' ? 'quantos pararam em cada segundo' : 'quantos chegaram a cada segundo') + ' (' + pts.length + ' pontos, soma ' + tot +
+      ', primeiro ' + primeiro + ', plays ' + (plays || '?') + ', ' + sobe + ' subidas)');
+  }
   const crus = {};   // "player|campo|período" -> nome decodificado -> valores crus que a vturb guardou
   const chaveCrus = i => [i.player_id, i.field, i.start_date, i.end_date || i.start_date].join('|');
 
@@ -136,16 +180,20 @@ module.exports = function vturbApi(token, opts) {
   // get_player_stats: série diária (só em períodos de mais de um dia), curva de retenção e público do pitch
   async function playerStats(i) {
     const pid = i.player_id, p = await player(pid), per = periodo(i);
-    const eng = await http('POST', '/times/user_engagement', Object.assign({ player_id: pid, video_duration: p.dur }, per));
-    const R = alcance(eng), c = curva(R, p.dur);
-    const out = { retention_curve: c.pts, plays: c.N, unique_plays: c.N, pitch_audience: 0, pitch_retention: 0 };
-    if (p.pitch > 0 && p.pitch <= p.dur && c.N > 0) { out.pitch_audience = R(p.pitch); out.pitch_retention = r2(out.pitch_audience / c.N * 100); out.pitch_second = p.pitch; }
+    let daily = null;
     if (String(i.start_date) !== String(i.end_date || i.start_date)) {
       const corpo = Object.assign({ player_id: pid, video_duration: p.dur }, per); if (p.pitch > 0) corpo.pitch_time = p.pitch;
-      out.daily = lista(await http('POST', '/sessions/stats_by_day', corpo), ['data', 'days', 'rows']).map(r => ({
+      daily = lista(await http('POST', '/sessions/stats_by_day', corpo), ['data', 'days', 'rows']).map(r => ({
         day: String(r.date_key || r.day || '').slice(0, 10), views: n(r.total_viewed), unique_views: n(r[UV]), plays: n(r.total_started), unique_plays: n(r[UP]),
         conversions: n(r.total_conversions), revenue: n(r.total_amount_brl) / 100, finishes: n(r.total_finished), button_clicks: n(r.total_clicked) }));
     }
+    const eng = await http('POST', '/times/user_engagement', Object.assign({ player_id: pid, video_duration: p.dur }, per));
+    const pts = pontos(eng); descobre(pts, daily ? daily.reduce((s, d) => s + d.unique_plays, 0) : 0);
+    amostra('/times/user_engagement', eng, 'pontos ' + pts.length + ', primeiros ' + JSON.stringify(pts.slice(0, 6)) + ', soma ' + pts.reduce((s, x) => s + x[1], 0));
+    const R = alcance(pts, modo || 'hist'), c = curva(R, p.dur);
+    const out = { retention_curve: c.pts, plays: c.N, unique_plays: c.N, pitch_audience: 0, pitch_retention: 0 };
+    if (p.pitch > 0 && p.pitch <= p.dur && c.N > 0) { out.pitch_audience = R(p.pitch); out.pitch_retention = r2(out.pitch_audience / c.N * 100); out.pitch_second = p.pitch; }
+    if (daily) out.daily = daily;
     return out;
   }
 
@@ -167,6 +215,7 @@ module.exports = function vturbApi(token, opts) {
     const p = await player(i.player_id), corpo = Object.assign({ player_id: i.player_id, video_duration: p.dur }, periodo(i));
     corpo[chave] = i.field || i.query_key; if (p.pitch > 0) corpo.pitch_time = p.pitch;
     const j = await http('POST', caminho, corpo);
+    amostra(caminho, j);
     return j && !Array.isArray(j) && j.grouped_field !== undefined ? [j] : lista(j, ['data', 'rows', 'groups']);
   }
   // breakdown / stats: todos os valores do campo no período, com o nome já decodificado
@@ -192,15 +241,16 @@ module.exports = function vturbApi(token, opts) {
       if (!(e && e.code === 'tool_error' && campo === 'utm_campaign')) throw e;
       campo = 'utm_campain'; j = await http('POST', '/times/user_engagement_by_field', corpo(campo));
     }
-    let linhas = lista(j, ['data', 'rows', 'groups']);
+    amostra('/times/user_engagement_by_field', j);
+    let linhas = grupos(j);
     if (!linhas.length && i.field === 'utm_campaign' && !campoCampanha && campo === 'utm_campaign') {
       const j2 = await http('POST', '/times/user_engagement_by_field', corpo('utm_campain')).catch(() => null);
-      if (lista(j2, ['data', 'rows', 'groups']).length) { campo = 'utm_campain'; linhas = lista(j2, ['data', 'rows', 'groups']); }
+      if (grupos(j2).length) { campo = 'utm_campain'; linhas = grupos(j2); }
     }
     if (i.field === 'utm_campaign' && linhas.length) campoCampanha = campo;
     const por = {};
     linhas.forEach(g => {
-      const cru = g.group_key == null ? '' : String(g.group_key), v = de[cru] != null ? de[cru] : decod(cru), R = alcance(g.group_values || g.grouped_timed);
+      const cru = g.chave == null ? '' : String(g.chave), v = de[cru] != null ? de[cru] : decod(cru), R = alcance(g.pts, modo || 'hist');
       const o = por[v] || (por[v] = { tot: 0, m1: 0 }); o.tot += R(0); o.m1 += R(60);
     });
     return { rows: Object.keys(por).map(v => ({ value: v, by_second: [{ second: 0, sessions: por[v].tot - por[v].m1 }, { second: 60, sessions: por[v].m1 }] })) };
@@ -245,6 +295,7 @@ module.exports = function vturbApi(token, opts) {
     if (!f) throw erro('ferramenta sem equivalente na API da vturb: ' + tool, 'not_in_manifest');
     return { payload: await f(input || {}) };
   }
-  return { source: 'api', callTool, cota, chamadas: () => chamadas };
+  // versao: muda quando a leitura muda; o site relê a janela inteira quando a versão gravada é outra
+  return { source: 'api', versao: 2, callTool, cota, chamadas: () => chamadas };
 };
-module.exports._test = { decod, alcance, curva };
+module.exports._test = { decod, alcance, curva, pontos, grupos };
