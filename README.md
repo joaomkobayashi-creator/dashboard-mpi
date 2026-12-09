@@ -24,10 +24,12 @@ como upsell. As faixas de valor ficam no começo de `src/pipeline.js` (`DOWNSELL
 `MPI_147`, `MPI_147_DESDE`).
 
 **VSL (vturb).** A aba **VSL** e as colunas Play rate, Ret. 1 min, Ret. pitch e Conv. VSL das Otimizações V2 vêm
-da vturb, das VSLs da pasta "MPI". Só aparecem no dashboard do claude.ai: o botão **Atualizar dados** de lá lê a
-vturb pelo conector VTurb de quem clica (`src/vturb.js`, só leitura). As análises usam só os últimos 15 dias
-(`DAYS` em `src/vturb.js`): a primeira leitura busca esses dias e as seguintes só os dias novos, mais hoje e ontem. O site do GitHub não tem acesso à vturb, então a aba explica isso
-e as colunas não aparecem. Play rate = plays ÷ visitas. Ret. 1 min e Ret. pitch = % de quem deu play que passou de
+da vturb, das VSLs da pasta "MPI". No dashboard do claude.ai, o botão **Atualizar dados** lê a vturb pelo conector
+VTurb de quem clica. No site, o GitHub lê a vturb a cada publicação pela API de Analytics da vturb, com a chave
+salva no segredo `VTURB_TOKEN` (`scripts/vturb-api.js`). Os dois usam a mesma lógica (`src/vturb.js`, só leitura).
+Sem o segredo, a aba VSL do site explica isso e as colunas não aparecem. As análises usam só os últimos 15 dias
+(`DAYS` em `src/vturb.js`): a primeira leitura busca esses dias e as seguintes só os dias novos, mais hoje e ontem.
+Na API não há pastas, então o site pega os players com "VSL MPI" no nome. Play rate = plays ÷ visitas. Ret. 1 min e Ret. pitch = % de quem deu play que passou de
 1:00 e que chegou ao pitch. Conv. VSL = conversões ÷ plays (a vturb liga a compra ao play pelo xcod da Hotmart).
 Na Otimização V2 a ligação é pelo nome da UTM: campanha = utm_campaign, conjunto = utm_term, anúncio = utm_content.
 A vturb não cruza essas UTMs entre si, então um conjunto com o mesmo nome em duas campanhas mostra a soma, e um
@@ -63,6 +65,10 @@ O GitHub manda um e-mail ("Run failed"). As causas mais comuns são estas:
 - **Planilha trocada.** Os IDs das planilhas ficam em **Settings** → **Secrets and variables** → **Actions**,
   nos segredos `PLANILHA_TRAFEGO` e `PLANILHA_VENDAS`. Se a planilha mudar, troque o segredo.
 
+Se só a vturb falhar (chave recusada, cota da API no fim, vturb fora do ar), o site é publicado assim mesmo, com a
+VSL da rodada anterior e um aviso na aba VSL. A chave da API de Analytics fica no segredo `VTURB_TOKEN`; ela é
+criada no painel da vturb, em https://app.vturb.com/settings/analytics-api. Para trocar a chave, troque o segredo.
+
 ## Quem vê
 
 Qualquer pessoa com o link vê o dashboard, porque ele não tem senha. A página pede aos buscadores para não
@@ -76,7 +82,8 @@ aparecer no Google. Os IDs das planilhas não aparecem no site nem neste reposit
 | `src/app.js`, `src/styles.css` | Telas do dashboard |
 | `src/main-web.js` | Inicialização da versão web (lê `data/snapshot.json`) |
 | `src/main.js` | Inicialização das versões do computador e do claude.ai (o botão lê as planilhas na hora) |
-| `src/vturb.js` | Leitura da vturb pelo conector VTurb do claude.ai (aba VSL e colunas de VSL das Otimizações V2) |
+| `src/vturb.js` | Leitura da vturb (aba VSL e colunas de VSL das Otimizações V2): pelo conector VTurb no claude.ai e pela API no site |
+| `scripts/vturb-api.js` | Ponte para a API de Analytics da vturb, usada pelo site (segredo `VTURB_TOKEN`) |
 | `src/google-historico.json` | Histórico fixo do Google Ads (até 30/09/2026) |
 | `scripts/publicar.js` | Monta a versão web. É o que o GitHub roda |
 | `build.py` | Monta a versão do computador (`index.html`) e a do claude.ai (`artifact/`). Precisa do `config.local.json` com os IDs |
